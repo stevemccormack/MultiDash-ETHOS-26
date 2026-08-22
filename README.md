@@ -4,23 +4,35 @@
 
 # MultiDash 2.0
 
-**V2.0 is COMING SOON!** 
-
 MultiDash is a configurable telemetry dashboard for FrSky ETHOS radios. One widget supports electric aircraft, dual-battery electric aircraft, rotorwing models, fuel-powered aircraft, and general telemetry.
-</p>
-<p align="center">
-  <img src="assets/screenshots/inflight-warning-state.png" alt="MultiDash V2 flashing no-telemetry warning" width="49%">
-<p align="center">
-  <img src="assets/screenshots/main-dashboard.png" alt="MultiDash V2 main dashboard with 2.4 GHz and 900 MHz telemetry" width="49%">
-  <img src="assets/screenshots/inflight-dashboard.png" alt="MultiDash V2 main dashboard with 4-in-1 telemetry" width="49%">
-  <img src="assets/screenshots/post-flight-summary.png" alt="MultiDash V2 post-flight summary" width="49%">
-</p>
 
-V2.0 combines the redesigned dashboard, dual-battery and rotorwing layouts, consistent text scaling, manual telemetry setup, audio cues, per-model storage, and a larger post-flight summary in one release.
+## What's new in V2.0
+
+- Redesigned pre-flight, in-flight, and post-flight screens
+- Added Electric, Electric Dual Battery, Rotorwing, Fuel, and General profiles
+- Added dual-battery monitoring with separate pack readings, combined voltage, and pack mismatch warnings
+- Added paired battery and RPM gauges for rotorwing models
+- Added selectable in-flight telemetry fields with current and RPM support
+- Added per-model settings, model images, three text sizes, dark/light themes, and nine languages
+- Improved telemetry handling, saved settings, screen scaling, and shutdown performance
+
+## Screenshots
+
+### Rotorwing profile
+
+![MultiDash V2 Rotorwing profile](assets/screenshots/rotorwing-profile.png)
+
+### Dual Battery profile
+
+![MultiDash V2 Dual Battery profile](assets/screenshots/dual-battery-profile.png)
+
+### Dual Battery post-flight summary
+
+![MultiDash V2 Dual Battery post-flight summary](assets/screenshots/dual-battery-post-flight.png)
 
 ## Requirements
 
-- ETHOS 1.6 or newer
+- ETHOS 1.6.6 or newer
 - One Single Large Widget zone
 - Telemetry sensors supported by ETHOS
 
@@ -50,7 +62,7 @@ Select one profile under **Model Settings → Operating profile**:
 | Electric Dual Battery | Two monitored batteries, including two 6S packs used as a 12S system |
 | Rotorwing | Battery plus the paired rotor RPM gauge |
 | Fuel | Fuel or tank percentage using the original E / 1/2 / F dial |
-| General | Flexible telemetry without a specialized main gauge |
+| General | Flexible telemetry with the standard dashboard |
 
 Profiles replace the older overlapping Fuel, Dual Battery, and Rotorwing toggles. Legacy flags are still saved for backward configuration compatibility.
 
@@ -79,6 +91,8 @@ Download one of the two assets from [GitHub Releases](https://github.com/stevemc
 
 The manual ZIP already contains the required MultiDash/ folder. Copy it so the final path is SCRIPTS:/MultiDash. Do not add another Scripts or MultiDash layer.
 
+Custom model images stay outside the widget package. Put an ETHOS-supported image (normally PNG or BMP) in `BITMAPS:/models`, no larger than 350 KiB, then select it in MultiDash settings.
+
 ## Upgrading
 
 MultiDash reads V1.3.3 and V2.0 per-model configuration files. Existing sources, thresholds, images, themes, language, flight count, arming, and in-flight fields are retained. On first load, the old power toggles are converted to the closest operating profile.
@@ -96,15 +110,9 @@ Review these new V2.0 settings before flight:
 
 Telemetry dashboards are advisory. Confirm sensor assignment, pack wiring, cell count, voltage, chemistry, thresholds, arming behavior, and failsafe operation on the ground. A missing sensor is shown separately in dual-battery mode; the remaining valid pack continues to display.
 
-## Development
-
-MultiDash/ is the only runtime source tree. Run `powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1` to build the source, ETHOS installer, and manual-install packages. The build verifies the three protected audio hashes before packaging. Runtime, migration, language, lifecycle, and screen-matrix checks live under tests/.
-
-## Credits and license
+## Credits
 
 MultiDash was created and developed by Steven McCormack. It was made for FrSky ETHOS 26 and takes inspiration from Rob Thomson's Rotorflight and DashX Lua suites.
-
-
 ## License
 
 This project is released under the GNU General Public License. See
