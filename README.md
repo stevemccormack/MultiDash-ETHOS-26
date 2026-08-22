@@ -108,6 +108,8 @@ Review these new V2.0 settings before flight:
 
 ## Safety
 
+MultiDash has not been tested with every ETHOS radio, receiver, protocol, sensor, or widget size. Verify telemetry values and thresholds before relying on them. When reporting a problem, include the radio, ETHOS version, receiver or protocol, telemetry sources, screenshots, and steps to reproduce it.
+
 Telemetry dashboards are advisory. Confirm sensor assignment, pack wiring, cell count, voltage, chemistry, thresholds, arming behavior, and failsafe operation on the ground. A missing sensor is shown separately in dual-battery mode; the remaining valid pack continues to display.
 
 ## Credits
