@@ -8,13 +8,14 @@ MultiDash is a configurable telemetry dashboard for FrSky ETHOS radios. One widg
 
 ## What's new in V2.0
 
-- Redesigned pre-flight, in-flight, and post-flight screens
-- Added Electric, Electric Dual Battery, Rotorwing, Fuel, and General profiles
-- Added dual-battery monitoring with separate pack readings, combined voltage, and pack mismatch warnings
-- Added paired battery and RPM gauges for rotorwing models
-- Added selectable in-flight telemetry fields with current and RPM support
-- Added per-model settings, model images, three text sizes, dark/light themes, and nine languages
-- Improved telemetry handling, saved settings, screen scaling, and shutdown performance
+Redesigned UI
+Added Dual Battery mode for 12S electric setups using two separate 6S batteries and two separate voltage sensors
+Added a new Rotorwing gauge layout with matching battery and RPM gauges
+Added Small, Medium, and Large font size options
+Reworked screen scaling and text fitting for supported ETHOS radio resolutions
+Added armed, disarmed, and telemetry connection audio cues
+Improved per-model storage and V1.3.3 settings compatibility
+Continued cleanup and optimization for lower memory pressure and improved stability
 
 ## Screenshots
 
