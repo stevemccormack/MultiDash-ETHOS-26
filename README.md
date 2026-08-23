@@ -9,12 +9,19 @@ MultiDash is a configurable telemetry dashboard for FrSky ETHOS radios. One widg
 ## What's new in V2.0
 
 Redesigned UI
+
 Added Dual Battery mode for 12S electric setups using two separate 6S batteries and two separate voltage sensors
+
 Added a new Rotorwing gauge layout with matching battery and RPM gauges
+
 Added Small, Medium, and Large font size options
+
 Reworked screen scaling and text fitting for supported ETHOS radio resolutions
+
 Added armed, disarmed, and telemetry connection audio cues
+
 Improved per-model storage and V1.3.3 settings compatibility
+
 Continued cleanup and optimization for lower memory pressure and improved stability
 
 ## Screenshots
