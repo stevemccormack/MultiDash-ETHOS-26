@@ -221,9 +221,10 @@ local function proposedCells(w, first, second)
   return count,confidence
 end
 local function available(w, api)
-  if w._armed or w.flightActive or not w.armSwitch or type(w.armSwitch)=="string" then
-    return false, "Assign Arm and disarm before detecting sensors"
+  if not w.armSwitch or type(w.armSwitch)=="string" then
+    return false, "Assign arm switch before detecting sensors"
   end
+  if w._armed or w.flightActive then return false, "Disarm before detecting sensors" end
   local value = call(w.armSwitch,"value")
   if type(value)=="boolean" then value=value and 1 or 0 end
   if not finite(value) then return false, "Cannot read Arm; check its source" end

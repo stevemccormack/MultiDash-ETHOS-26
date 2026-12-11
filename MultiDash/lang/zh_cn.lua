@@ -112,7 +112,7 @@ return {
   ["Low Lua memory"]="Lua内存不足",
   ["Restart to edit setup"]="重启后再设置",
   ["Low Lua memory; restart to edit setup"]="Lua内存不足，请重启后再设置",
-  ["Assign Arm and disarm before detecting sensors"]="先分配解锁开关并锁定，再检测",
+  ["Assign arm switch before detecting sensors"]="检测传感器前请分配解锁开关",
   ["Cannot read Arm; check its source"]="无法读取解锁开关，请检查来源",
   ["Disarm before detecting sensors"]="检测前请锁定",
   ["Stop ETHOS telemetry discovery first"]="请先停止ETHOS遥测搜索",

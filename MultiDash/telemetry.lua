@@ -81,9 +81,9 @@ local function get(w, src)
   return state and state.valid and state.raw or 0, state and state.valid or false
 end
 local function scaled(w, src, quantity)
-  local value, valid = get(w, src)
   local state = entry(w, src)
-  if not valid or not state then return 0, false end
+  if not state or not state.valid then return 0, false end
+  local value, valid = state.raw or 0, state.valid
   local unit, suffix = state.unit, state.unitKey
   if quantity == "V" then
     if (_G.UNIT_MILLIVOLT and unit == UNIT_MILLIVOLT) or suffix == "mv" then value = value / 1000

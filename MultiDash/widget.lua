@@ -732,7 +732,7 @@ local function powerInfo(w, c)
         end
         percent = batteryFuelPercent(w, raw, readable)
         ratio = batteryIconRatio(w, perCell, raw)
-        color = batteryColor(w, c, "battery1", (select(1, powerValue(w, w.batterySource))) / math.max(1, cells))
+        color = batteryColor(w, c, "battery1", measured / math.max(1, cells))
     end
     local info = w._powerInfo
     if not info then info = {}; w._powerInfo = info end
@@ -1782,9 +1782,8 @@ local function drawRailV2(w, c, scale, x, y, width, height, flightMode)
         local showCurrent = sourceConfigured(w.currentSource)
         local showRpm = sourceConfigured(w.rpmSource)
         local rowCount = (showCurrent and 1 or 0) + (showRpm and 1 or 0)
-        for i = 1, 4 do
-            if flightSource(w, i) then rowCount = rowCount + 1 end
-        end
+            + (w.inFlight1Source and 1 or 0) + (w.inFlight2Source and 1 or 0)
+            + (w.inFlight3Source and 1 or 0) + (w.inFlight4Source and 1 or 0)
         local denseRows = compact and rowCount > 4
         local rowGap = denseRows and math.max(1, gap - 1) or gap
         local timerH = denseRows and px(58, scale, 40, 64) or px(64, scale, 46, 72)

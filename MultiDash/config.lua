@@ -54,18 +54,34 @@ local function configure(w, api)
         function() return w[prefix .. "Mode"] end, function(value) w[prefix .. "Mode"] = value end)
     end
   end
-  local plan,reviewField
-  form.addButton(form.addLine(T("Telemetry")),nil,{text=T("Detect sensors"),press=function()
-    if not api.setupMemoryAvailable() then return end
-    if not discovery then discovery=assert(loadfile("SCRIPTS:/MultiDash/discovery.lua"))(api.telemetry) end
-    plan=nil;reviewField:enable(false)
-    discovery.detect(w,api,function(result)plan=result;reviewField:enable(result~=nil)end)
-  end})
-  reviewField=form.addButton(form.addLine(""),nil,{text=T("Review results"),press=function()
-    local result=plan;plan=nil;reviewField:enable(false)
-    if discovery then discovery.review(w,api,result,function()configure(w,api)end)end
-  end})
-  reviewField:enable(false)
+  if system.getSources and form.openWaitDialog then
+    local plan, reviewField
+    form.addButton(form.addLine(T("Telemetry")), nil, {
+      text = T("Detect sensors"),
+      press = function()
+        if not api.setupMemoryAvailable() then return end
+        if not discovery then
+          discovery = assert(loadfile("SCRIPTS:/MultiDash/discovery.lua"))(api.telemetry)
+        end
+        plan = nil
+        reviewField:enable(false)
+        discovery.detect(w, api, function(result)
+          plan = result
+          reviewField:enable(result ~= nil)
+        end)
+      end,
+    })
+    reviewField = form.addButton(form.addLine(""), nil, {
+      text = T("Review results"),
+      press = function()
+        local result = plan
+        plan = nil
+        reviewField:enable(false)
+        if discovery then discovery.review(w, api, result, function() configure(w, api) end) end
+      end,
+    })
+    reviewField:enable(false)
+  end
   section("Display")
   if os.mkdir and os.stat and not os.stat("BITMAPS:/models") then
     if not os.stat("BITMAPS:") then os.mkdir("BITMAPS:") end

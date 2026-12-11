@@ -112,7 +112,7 @@ return {
   ["Low Lua memory"]="Poca memoria Lua",
   ["Restart to edit setup"]="Reiniciar para configurar",
   ["Low Lua memory; restart to edit setup"]="Poca memoria Lua. Reinicia para configurar.",
-  ["Assign Arm and disarm before detecting sensors"]="Asigna Armado y desarma antes de buscar",
+  ["Assign arm switch before detecting sensors"]="Asigna el interruptor de armado antes de detectar sensores",
   ["Cannot read Arm; check its source"]="No se puede leer Armado. Revisa la fuente.",
   ["Disarm before detecting sensors"]="Desarma antes de detectar sensores",
   ["Stop ETHOS telemetry discovery first"]="Detén primero la búsqueda de ETHOS",

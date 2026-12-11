@@ -112,7 +112,7 @@ return {
   ["Low Lua memory"]="Wenig Lua-Speicher",
   ["Restart to edit setup"]="Zum Einrichten neu starten",
   ["Low Lua memory; restart to edit setup"]="Wenig Lua-Speicher. Zum Einrichten neu starten.",
-  ["Assign Arm and disarm before detecting sensors"]="Arm zuweisen und vor der Suche deaktivieren",
+  ["Assign arm switch before detecting sensors"]="Vor der Sensorsuche den Schalter für die Scharfschaltung zuweisen",
   ["Cannot read Arm; check its source"]="Arm nicht lesbar. Quelle prüfen.",
   ["Disarm before detecting sensors"]="Vor der Sensorsuche Arm deaktivieren",
   ["Stop ETHOS telemetry discovery first"]="Zuerst die ETHOS-Telemetriesuche beenden",
