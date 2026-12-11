@@ -32,9 +32,10 @@ Run detection with live telemetry and the model disarmed.
 
 ### Dual Battery
 
-| Dashboard | Post-flight summary |
-| --- | --- |
-| <img src="assets/screenshots/dual-battery-profile.png" alt="MultiDash Dual Battery dashboard" width="260"> | <img src="assets/screenshots/dual-battery-post-flight.png" alt="MultiDash Dual Battery post-flight summary" width="260"> |
+<p>
+  <a href="assets/screenshots/dual-battery-profile.png"><img src="assets/screenshots/dual-battery-profile.png" alt="MultiDash Dual Battery dashboard" width="49%"></a>
+  <a href="assets/screenshots/dual-battery-post-flight.png"><img src="assets/screenshots/dual-battery-post-flight.png" alt="MultiDash Dual Battery post-flight summary" width="49%"></a>
+</p>
 
 ## Requirements
 
