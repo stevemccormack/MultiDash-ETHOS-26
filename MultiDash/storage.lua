@@ -1,378 +1,148 @@
-local SCHEMA_VERSION = 2
-local sourceKeys = {
-  battery = "batterySource", battery2 = "battery2Source", totalBattery = "totalBatterySource",
-  link = "rssiSource",
-  field1 = "field1Source", field2 = "field2Source", field3 = "field3Source",
-  field4 = "field4Source", telemetry4 = "telemetry4Source", status = "statusSource",
-  timer = "timerSource", inFlight1 = "inFlight1Source", inFlight2 = "inFlight2Source",
-  inFlight3 = "inFlight3Source", inFlight4 = "inFlight4Source",
-  current = "currentSource", rpm = "rpmSource",
+local limits = {
+  armDelay = {0, 60}, flightMinSeconds = {0, 300}, inFlightScreen = {1, 2},
+  cellCount = {0, 12}, batteryType = {1, 5}, themeMode = {1, 3}, fontSize = {1, 3},
+  batteryStyle = {1, 2}, powerProfile = {1, 5}, rpmMax = {1000, 50000}, rpmWarn = {0, 50000},
+  packWarn = {0, 1}, packBad = {0, 1}, fuelShowPercent = {1, 2}, statusMode = {1, 2},
+  flightCount = {0, 9999}, capacity = {0, 100000}, usablePercent = {1, 100},
+  battHigh = {0, 4.35}, battMid = {0, 4.35}, battLow = {0, 4.35},
 }
-local sourceOrder = {
-  "battery", "battery2", "totalBattery", "link", "field1", "field2", "field3", "field4", "telemetry4",
-  "status", "timer", "inFlight1", "inFlight2", "inFlight3", "inFlight4", "current", "rpm",
+for _, prefix in ipairs({"fuel", "link", "current", "field4"}) do
+  limits[prefix .. "High"] = {prefix == "link" and -200 or -100000, 100000}
+  if prefix ~= "current" then limits[prefix .. "Mid"] = limits[prefix .. "High"] end
+end
+limits.linkMode = {1, 2}
+-- Reserved schema-6 fields keep older readers and positional migration compatible.
+local retired = {
+  autoCells = 1, batteryPreset = 1, consumedOffset = 0, currentMid = 0,
+  field1High = 0, field1Mid = 0, field1Mode = 1,
+  field2High = 0, field2Mid = 0, field2Mode = 1,
+  field3High = 0, field3Mid = 0, field3Mode = 1,
+  field4Mode = 1, fuelMode = 1,
+  pack1Capacity = 0, pack2Capacity = 0, pack3Capacity = 0,
+  pack1Chemistry = 1, pack2Chemistry = 1, pack3Chemistry = 1,
+  telemetry4High = 0, telemetry4Mid = 0, telemetry4Mode = 1,
 }
-local thresholdKeys = {
-  "batt", "fuel", "link", "current",
-  "field1", "field2", "field3", "field4", "telemetry4",
-}
-local thresholdSuffixes = {"High", "Mid", "Low", "Mode"}
-local objectProps = {"label", "toString", "name", "stringValue", "id"}
-
-local function finiteNumber(v)
-  v = tonumber(v)
-  return v and v == v and v ~= math.huge and v ~= -math.huge and v or nil
+local texts = {"imageFile", "language"}
+local numericKeys = {}
+for key in pairs(limits) do numericKeys[#numericKeys + 1] = key end
+table.sort(numericKeys)
+local function number(value)
+  value = tonumber(value)
+  return value and value == value and math.abs(value) < math.huge and value or nil
 end
-
-local function clamp(v, lo, hi)
-  v = finiteNumber(v) or 0
-  if v < lo then return lo end
-  if v > hi then return hi end
-  return v
-end
-
-local function wholeNumber(v)
-  return v >= 0 and math.floor(v + 0.5) or math.ceil(v - 0.5)
-end
-
-local function modelName()
-  local name = "default"
-  if model and type(model.name) == "function" then
-    local ok, value = pcall(model.name)
-    if ok and value then name = value end
-  end
-  return tostring(name or "default")
-end
-
-local function legacyModelKey(name) return name:gsub("%W", "_") end
-
-local function modelKey(name)
-  local stem = name:gsub("%W", "_"):gsub("_+", "_"):gsub("^_+", ""):gsub("_+$", "")
-  if stem == "" then stem = "model" end
-  local hash = 5381
-  for i = 1, #name do hash = (hash * 33 + name:byte(i)) % 16777213 end
-  return stem:sub(1, 36) .. "_" .. string.format("%06x", hash)
-end
-
-local function modelPath(key) return "SCRIPTS:/MultiDash/models/" .. key .. ".cfg" end
-
-local function savedPaths(w)
-  local name = w and w._modelName
-  if not name then
-    name = modelName()
-    if w then w._modelName = name end
-  end
-  return modelPath(modelKey(name)), modelPath(legacyModelKey(name))
-end
-
-local function cleanKey(value)
-  if value == nil then return nil end
-  local text = tostring(value):gsub("[\r\n]", " "):gsub("^%s+", ""):gsub("%s+$", "")
-  if text == "" or text == "---" then return "" end
-  return text
-end
-
-local function member(obj, name) return obj[name] end
-
-local function prop(obj, name)
-  local ok, value = pcall(member, obj, name)
-  if not ok then return nil end
-  if type(value) == "function" then
-    local fn = value
-    ok, value = pcall(fn, obj)
-    if not ok then ok, value = pcall(fn) end
-  end
-  return ok and value or nil
-end
-
-local function sourceSpec(obj)
-  local kind = type(obj)
-  if kind ~= "table" and kind ~= "userdata" then return nil end
-  local category, id = prop(obj, "category"), prop(obj, "member")
-  if category == nil or id == nil then return nil end
-  return tostring(category) .. ":" .. tostring(id) .. ":" .. tostring(prop(obj, "options") or 0)
-end
-
-local function switchKey(text)
-  text = cleanKey(text)
-  local key = text and text:match("^([Ss][A-Za-z])%f[%W]")
-  return key and key:upper() or nil
-end
-
-local function objectKey(obj, switchOnly)
-  local kind = type(obj)
-  if kind == "string" or kind == "number" then
-    local key = cleanKey(obj) or ""
-    return (switchOnly and switchKey(key)) or key, false
-  end
-  if not obj then return nil, false end
-  local best, id, spec = nil, nil, sourceSpec(obj)
-  if spec then return spec, false end
-  for i = 1, #objectProps do
-    local value = prop(obj, objectProps[i])
-    local text = cleanKey(value)
-    if text == "" then return "", false end
-    if text and not tonumber(text) and (not best or #text > #best) then
-      best = text
-    elseif type(value) == "string" or type(value) == "number" then
-      id = id or tostring(value)
+local function normalize(w)
+  for key, range in pairs(limits) do
+    local value = number(w[key])
+    if value then
+      value = math.max(range[1], math.min(range[2], value))
+      if key:match("Mode$") or key == "batteryType" or key == "cellCount" or key == "fontSize"
+          or key == "powerProfile" or key == "flightCount" or key == "batteryStyle"
+          or key == "capacity" or key == "inFlightScreen" then
+        value = math.floor(value)
+      end
+      w[key] = value
     end
   end
-  local text = tostring(obj)
-  local fallback = text:match("S[A-Z]") or text:match("s[a-z]")
-  local wait = not best and not id and not fallback
-  best = best or fallback or id or ""
-  return (switchOnly and switchKey(best)) or best, wait
-end
-
-local function readMap(path)
-  local map, file = {}, io.open(path, "r")
-  if not file then return map end
-  for _ = 1, 128 do
-    local ok, line = pcall(file.read, file, "*l")
-    if not ok or not line then break end
-    local name, value = line:match("^(%w+)=(.*)$")
-    if name then map[name] = value:gsub("^%s+", ""):gsub("%s+$", "") end
-  end
-  pcall(file.close, file)
-  return map
-end
-
-local function callResolver(fn, value)
-  local ok, result = pcall(fn, value)
-  return ok and result or nil
-end
-
-local function resolve(method, value)
-  if not value or value == "" or not system or type(system[method]) ~= "function" then return nil end
-  local fn, text = system[method], tostring(value)
-  if method == "getSource" then
-    local category, id, options = text:match("^([^:]+):([^:]+):([^:]+)$")
-    if category and id then
-      local source = callResolver(fn, {
-        category = tonumber(category) or category,
-        member = tonumber(id) or id,
-        options = tonumber(options) or options,
-      })
-      if source then return source end
-    end
-  end
-  local base, number = text:match("S[A-Z]") or text:match("s[a-z]"), tonumber(text)
-  return callResolver(fn, value) or callResolver(fn, text:upper()) or callResolver(fn, text:lower())
-    or (number and callResolver(fn, number))
-    or (base and (callResolver(fn, base:upper()) or callResolver(fn, base:lower())))
-end
-
-local function assignSource(w, key, value)
-  w[key] = value and value ~= "" and (resolve("getSource", value) or value) or nil
-end
-
-local function profileFlags(w)
-  local profile = clamp(math.floor(finiteNumber(w.powerProfile) or 1), 1, 5)
-  w.powerProfile = profile
-  w.powerSourceType = profile == 4 and 2 or 1
-  w.batteryMode = profile == 2 and 2 or 1
-  w.rotorwingMode = profile == 3 and 2 or 1
-end
-
-local function deriveProfile(w)
-  if w.powerSourceType == 2 then return 4 end
-  if w.batteryMode == 2 then return 2 end
-  if w.rotorwingMode == 2 then return 3 end
-  return 1
-end
-
-local function orderPair(w, prefix, max, min)
-  min = min or 0
-  local high = clamp(w[prefix .. "High"] or 0, min, max)
-  local mid = clamp(w[prefix .. "Mid"] or 0, min, max)
-  if high < mid then high, mid = mid, high end
-  w[prefix .. "High"], w[prefix .. "Mid"] = high, mid
-end
-
-local function normalize(w, schema)
-  if schema < 2 and w.battHigh == 3.9 and w.battMid == 3.7 and w.battLow == 3.5 then
-    w.battHigh, w.battMid, w.battLow = 4.15, 3.75, 3.45
-  end
-  if schema < 2 and (w.batteryType or 1) ~= 1
-      and w.battHigh == 4.15 and w.battMid == 3.75 and w.battLow == 3.45 then
-    local presets = {
-      {4.15, 3.75, 3.45}, {4.25, 3.85, 3.50}, {4.10, 3.60, 3.20},
-      {3.40, 3.25, 3.10}, {1.35, 1.15, 1.00},
-    }
-    local preset = presets[clamp(math.floor(finiteNumber(w.batteryType) or 1), 1, #presets)]
-    w.battHigh, w.battMid, w.battLow = preset[1], preset[2], preset[3]
-  end
-  w.battHigh = clamp(w.battHigh or 4.15, 0, 4.35)
-  w.battMid = clamp(w.battMid or 3.75, 0, 4.35)
-  w.battLow = clamp(w.battLow or 3.45, 0, 4.35)
   if w.battHigh < w.battMid then w.battHigh, w.battMid = w.battMid, w.battHigh end
   if w.battMid < w.battLow then w.battMid, w.battLow = w.battLow, w.battMid end
-  orderPair(w, "fuel", 100)
-  orderPair(w, "link", 50000, -200)
-  w.linkHigh, w.linkMid = wholeNumber(w.linkHigh), wholeNumber(w.linkMid)
-  for _, prefix in ipairs({"current", "field1", "field2", "field3", "field4", "telemetry4"}) do
-    orderPair(w, prefix, 50000)
-  end
-  for _, prefix in ipairs({"fuel", "link", "field1", "field2", "field3", "field4", "telemetry4"}) do
-    if w[prefix .. "Mode"] ~= nil then w[prefix .. "Mode"] = w[prefix .. "Mode"] == 2 and 2 or 1 end
-  end
-  w.armDelay = clamp(w.armDelay or 5, 0, 60)
-  w.inFlightScreen = w.inFlightScreen == 2 and 2 or 1
-  w.cellCount = clamp(math.floor(finiteNumber(w.cellCount) or 0), 0, 12)
-  w.batteryType = clamp(math.floor(finiteNumber(w.batteryType) or 1), 1, 5)
-  w.themeMode = w.themeMode == 2 and 2 or 1
-  w.fontSize = clamp(math.floor(finiteNumber(w.fontSize) or 2), 1, 3)
-  w.batteryStyle = w.batteryStyle == 2 and 2 or 1
-  w.rpmMax = clamp(math.floor(finiteNumber(w.rpmMax) or 8000), 1000, 50000)
-  w.rpmWarn = clamp(math.floor(finiteNumber(w.rpmWarn) or math.floor(w.rpmMax * 0.8)), 0, w.rpmMax)
-  w.flightMinSeconds = clamp(math.floor(finiteNumber(w.flightMinSeconds) or 15), 0, 300)
-  w.packWarn = clamp(w.packWarn or 0.10, 0, 1)
-  w.packBad = clamp(w.packBad or 0.20, 0, 1)
-  if w.packBad < w.packWarn then w.packBad, w.packWarn = w.packWarn, w.packBad end
-  w.statusMode = w.statusMode == 2 and 2 or 1
-  w.fuelShowPercent = w.fuelShowPercent == 2 and 2 or 1
-  w.flightCount = clamp(math.floor(finiteNumber(w.flightCount) or 0), 0, 9999)
-  w.schemaVersion = SCHEMA_VERSION
-  profileFlags(w)
+  if w.battHigh < w.battMid then w.battHigh, w.battMid = w.battMid, w.battHigh end
+  w.rpmWarn = math.min(w.rpmWarn, w.rpmMax)
+  if w.packWarn > w.packBad then w.packWarn, w.packBad = w.packBad, w.packWarn end
 end
-
-local function writeFile(path, w, old, savedSources, armValue, validLanguage)
-  local file = io.open(path, "w")
-  if not file then return false end
-  local function put(...)
-    if not file:write(...) then error("write failed") end
-  end
-  local ok = pcall(function()
-    put("schema=", tostring(SCHEMA_VERSION), "\n")
-    for i = 1, #sourceOrder do
-      local saved = sourceOrder[i]
-      put(saved, "=", savedSources[saved] or old[saved] or "", "\n")
-    end
-    put("arm=", armValue or old.arm or "", "\n")
-    put("armDelay=", tostring(w.armDelay or 5), "\n")
-    put("flightMinSeconds=", tostring(w.flightMinSeconds or 15), "\n")
-    put("inFlightScreen=", tostring(w.inFlightScreen or 1), "\n")
-    put("image=", cleanKey(w.imageFile) or "", "\n")
-    put("cells=", tostring(w.cellCount or 0), "\n")
-    put("batteryType=", tostring(w.batteryType or 1), "\n")
-    put("theme=", tostring(w.themeMode or 1), "\n")
-    put("fontSize=", tostring(w.fontSize or 2), "\n")
-    put("batteryStyle=", tostring(w.batteryStyle or 1), "\n")
-    put("profile=", tostring(w.powerProfile or 1), "\n")
-    put("powerSourceType=", tostring(w.powerSourceType or 1), "\n")
-    put("batteryMode=", tostring(w.batteryMode or 1), "\n")
-    put("rotorwingMode=", tostring(w.rotorwingMode or 1), "\n")
-    put("rpmMax=", tostring(w.rpmMax or 8000), "\n")
-    put("rpmWarn=", tostring(w.rpmWarn or 6400), "\n")
-    put("packWarn=", tostring(w.packWarn or 0.10), "\n")
-    put("packBad=", tostring(w.packBad or 0.20), "\n")
-    put("fuelShowPercent=", tostring(w.fuelShowPercent or 1), "\n")
-    put("statusMode=", tostring(w.statusMode or 1), "\n")
-    put("flightCount=", tostring(clamp(math.floor(finiteNumber(w.flightCount) or 0), 0, 9999)), "\n")
-    put("language=", validLanguage(w.language), "\n")
-    for i = 1, #thresholdKeys do
-      local key = thresholdKeys[i]
-      for j = 1, #thresholdSuffixes do
-        local suffix = thresholdSuffixes[j]
-        local value = w[key .. suffix]
-        if value ~= nil then put(key, suffix, "=", tostring(value), "\n") end
+local function read(w, validLanguage, bindings)
+  local sources = bindings.sources
+  local version = storage.read("mdVersion")
+  if version and version ~= 5 then w.saveError = "Unsupported MultiDash settings version"; return false end
+  if version then
+    w._cfgId, w._cfgOwner = storage.read("data"), storage.read("owner")
+    w._storedId, w._storedOwner = w._cfgId, w._cfgOwner
+    local values = assert(loadfile("SCRIPTS:/MultiDash/filedata.lua"))().read(w._cfgId)
+    if storage.read("end") ~= 5 or not values then w.saveError = "Cannot recover MultiDash settings file"; return false end
+    local numbers = values
+    if not values.schema then
+      -- Preserve the original positional field order when importing 2.1.0.
+      local oldKeys = {"alarmAudio", "historyEnabled"}
+      for _, key in ipairs(numericKeys) do if key ~= "capacity" then oldKeys[#oldKeys + 1] = key end end
+      for key in pairs(retired) do oldKeys[#oldKeys + 1] = key end
+      table.sort(oldKeys)
+      numbers = {}
+      local index = 1
+      for part = 1, math.ceil(#oldKeys / 20) do
+        local packed = values["n" .. part]
+        if type(packed) ~= "string" then w.saveError = "Incomplete MultiDash settings"; return false end
+        local count = 0
+        for item in packed:gmatch("[^,]+") do
+          local key, value = oldKeys[index], number(item)
+          if not key or not value then w.saveError = "Invalid MultiDash settings"; return false end
+          numbers[key] = value
+          index, count = index + 1, count + 1
+        end
+        if count ~= math.min(20, #oldKeys - (part - 1) * 20) then w.saveError = "Incomplete MultiDash settings"; return false end
       end
+    elseif values.schema ~= "6" then
+      w.saveError = "Unsupported MultiDash settings file version"; return false
     end
-  end)
-  pcall(file.close, file)
-  return ok
-end
-
-local function promote(tmp, path)
-  if not os or type(os.rename) ~= "function" then return false end
-  local backup = path .. ".bak"
-  if type(os.remove) == "function" then pcall(os.remove, backup) end
-  local old = io.open(path, "r")
-  local hadOld = old ~= nil
-  if old then pcall(old.close, old) end
-  if hadOld then
-    local ok, moved = pcall(os.rename, path, backup)
-    if not ok or moved == false or moved == nil then return false end
-  end
-  local ok, moved = pcall(os.rename, tmp, path)
-  if ok and moved ~= false and moved ~= nil then return true end
-  if hadOld then pcall(os.rename, backup, path) end
-  return false
-end
-
-local function write(w, validLanguage)
-  if not w then return true end
-  local legacyProfile = deriveProfile(w)
-  if w.powerProfile ~= 5 and legacyProfile ~= (w.powerProfile or 1) then w.powerProfile = legacyProfile end
-  normalize(w, SCHEMA_VERSION)
-  local path, legacyPath = savedPaths(w)
-  local old = readMap(path)
-  if next(old) == nil then old = readMap(legacyPath) end
-  local savedSources, pending = {}, false
-  for i = 1, #sourceOrder do
-    local saved, value, wait = sourceOrder[i]
-    local keyName = sourceKeys[saved]
-    if w._sourceClears and w._sourceClears[keyName] then value, wait = "", false
-    else value, wait = objectKey(w[keyName], false) end
-    savedSources[saved] = value
-    pending = pending or wait
-  end
-  local armValue, armWait
-  local armSpec = sourceSpec(w.armSwitch)
-  if w._armCleared then armValue, armWait = "", false
-  elseif armSpec then armValue, armWait = armSpec, false
-  elseif w.armSwitchKey then armValue, armWait = w.armSwitchKey, false
-  else armValue, armWait = objectKey(w.armSwitch, true) end
-  if pending or armWait then return false end
-
-  local tmp = path .. ".tmp"
-  if not writeFile(tmp, w, old, savedSources, armValue, validLanguage) then return false end
-  if promote(tmp, path) then return true end
-  local ok = writeFile(path, w, old, savedSources, armValue, validLanguage)
-  if ok and os and type(os.remove) == "function" then pcall(os.remove, tmp) end
-  return ok
-end
-
-local numericFields = {
-  armDelay = "armDelay", flightMinSeconds = "flightMinSeconds", inFlightScreen = "inFlightScreen",
-  cells = "cellCount", batteryType = "batteryType", theme = "themeMode", fontSize = "fontSize",
-  batteryStyle = "batteryStyle", profile = "powerProfile", powerSourceType = "powerSourceType",
-  batteryMode = "batteryMode", rotorwingMode = "rotorwingMode", rpmMax = "rpmMax",
-  rpmWarn = "rpmWarn", packWarn = "packWarn", packBad = "packBad",
-  fuelShowPercent = "fuelShowPercent", statusMode = "statusMode", flightCount = "flightCount",
-}
-
-local function read(w, validLanguage)
-  if not w then return true end
-  local path, legacyPath = savedPaths(w)
-  local map = readMap(path)
-  if next(map) == nil then map = readMap(path .. ".bak") end
-  if next(map) == nil then map = readMap(legacyPath) end
-  local schema = finiteNumber(map.schema) or 1
-  for name, value in pairs(map) do
-    local numeric = finiteNumber(value)
-    if value == "" then value = nil end
-    if sourceKeys[name] then
-      assignSource(w, sourceKeys[name], value)
-    elseif name == "arm" then
-      w.armSwitchKey = value
-      w.armSwitch = resolve("getSource", value) or resolve("getSwitch", value)
-    elseif name == "image" then
-      w.imageFile = value
-    elseif name == "language" then
-      w.language = validLanguage(value)
-    elseif numericFields[name] and numeric then
-      w[numericFields[name]] = numeric
-    elseif numeric and w[name] ~= nil then
-      w[name] = numeric
+    if numbers.capacity == nil then
+      local preset = number(numbers.batteryPreset)
+      if not preset then w.saveError = "Incomplete MultiDash capacity settings"; return false end
+      preset = math.floor(math.max(1, math.min(3, preset)))
+      numbers.capacity = number(numbers["pack" .. preset .. "Capacity"])
     end
+    for _, key in ipairs(numericKeys) do
+      local value = number(numbers[key])
+      if not value then w.saveError = "Incomplete MultiDash settings"; return false end
+      numbers[key] = value
+    end
+    for _, key in ipairs(numericKeys) do w[key] = numbers[key] end
+    for i, key in ipairs(texts) do
+      local value = values["t" .. i]
+      if type(value) == "string" then w[key] = value end
+    end
+    for i, key in ipairs(sources) do
+      local value = values["s" .. i]
+      w[key] = value and value ~= "" and (bindings.resolve(value) or value) or nil
+    end
+  else
+    local chunk, err = loadfile("SCRIPTS:/MultiDash/legacy.lua")
+    if not chunk then w.saveError = err; return false end
+    local imported, reason = chunk()(w, limits)
+    w.importedFrom, w.saveError = imported, reason
+    if reason then return false end
+    w.dirty, w.dirtyAt = true, os.clock()
   end
-  if not map.profile then w.powerProfile = deriveProfile(w) end
-  normalize(w, schema)
-  w.selectedBmp, w.selectedFile, w._filtered, w._batteryLevels = nil, nil, nil, nil
-  w.linkMin, w.linkMinSource, w.linkSeenAt = nil, nil, nil
+  w.language = validLanguage(w.language)
+  if w.imageFile then
+    local name = w.imageFile:match("([^/\\]+)$")
+    w.imageFile = name and ("BITMAPS:/models/" .. name) or nil
+  end
+  normalize(w)
   return true
 end
-
+local function write(w, validLanguage, bindings)
+  local sources = bindings.sources
+  if w._readFailed or w._armed or w.flightActive or w.armSeenAt then
+    if w._storedId then bindings.reference(w._storedId, w._storedOwner) end
+    return not w._readFailed and not w.dirty
+  end
+  normalize(w)
+  -- Only the file reference fits reliably in ETHOS's per-widget storage block.
+  local data = {schema = 6}
+  for key, value in pairs(retired) do data[key] = value end
+  data.pack1Capacity, data.pack1Chemistry = w.capacity, w.batteryType
+  for _, key in ipairs(numericKeys) do data[key] = w[key] end
+  for i, key in ipairs(texts) do data["t" .. i] = w[key] or "" end
+  for i, key in ipairs(sources) do
+    data["s" .. i] = bindings.specification(w[key])
+  end
+  local saved, reason = assert(loadfile("SCRIPTS:/MultiDash/filedata.lua"))().write(w, data)
+  if not saved then
+    if w._storedId then bindings.reference(w._storedId, w._storedOwner) end
+    w.saveError, w.dirty, w.dirtyAt = reason, true, os.clock() + 4.5
+    return false
+  end
+  bindings.reference(w._cfgId, w._cfgOwner)
+  w._storedId, w._storedOwner = w._cfgId, w._cfgOwner
+  w.dirty, w.savePending, w.saveError = false, false, nil
+  return true
+end
 return {read = read, write = write}

@@ -3,8 +3,6 @@ local codes = {
 }
 local defaultCode = "en"
 local english = {Scoring = "scoring", ["Dash Fuel"] = "Fuel"}
-local currentCode
-local current
 
 local function valid(code)
   local legacyIndex = tonumber(code)
@@ -32,29 +30,42 @@ local function systemDefault()
 end
 
 local function loadLabels(code)
-  local chunk = loadfile("lang/" .. code .. ".lua")
-  if chunk then
-    local ok, labels = pcall(chunk)
-    if ok and type(labels) == "table" then return labels end
+  local chunk = loadfile("SCRIPTS:/MultiDash/lang/" .. code .. ".lua")
+  if not chunk then return {} end
+  local ok, labels = pcall(chunk)
+  if not ok or type(labels) ~= "table" then return {} end
+  if FONT_S then
+    local previousFont, supported = lcd.font(), {}
+    lcd.font(FONT_S)
+    for key, label in pairs(labels) do
+      if type(label) == "string" then
+        for glyph in label:gmatch("[\194-\244][\128-\191]+") do
+          if supported[glyph] == nil then
+            -- Stock fonts measure a missing glyph at two pixels or less.
+            supported[glyph] = (lcd.getTextSize(glyph) or 0) > 2
+          end
+          if not supported[glyph] then labels[key] = nil; break end
+        end
+      end
+    end
+    lcd.font(previousFont)
   end
-  return {}
-end
-
-local function load(code)
-  if currentCode == code and current then return current end
-  code = valid(code)
-  if currentCode == code and current then return current end
-  local labels = code == defaultCode and english or loadLabels(code)
-  currentCode = code
-  current = labels
   return labels
 end
 
+local function prepare(widget)
+  local code = valid(widget.language)
+  if widget._labelCode ~= code then
+    widget._labelCode = code
+    widget._labels = code == defaultCode and english or loadLabels(code)
+  end
+end
+
 local function text(widget, key)
-  local labels = load(widget and widget.language or defaultCode)
+  local labels = widget and widget._labels or english
   local value = labels[key]
   if type(value) == "string" and value ~= "" then return value end
-  return key
+  return english[key] or key
 end
 
 return {
@@ -62,5 +73,6 @@ return {
   default = function() return valid(defaultCode) end,
   systemDefault = systemDefault,
   valid = valid,
+  prepare = prepare,
   text = text,
 }

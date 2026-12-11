@@ -1,4 +1,4 @@
-local widget = assert(loadfile("widget.lua"))()
+local widget = assert(loadfile("SCRIPTS:/MultiDash/widget.lua"))()
 
 local function init()
   system.registerWidget({
@@ -11,7 +11,7 @@ local function init()
     configure = widget.configure,
     read = widget.read,
     write = widget.write,
-    close = widget.close,
+    destroy = widget.destroy,
   })
 end
 

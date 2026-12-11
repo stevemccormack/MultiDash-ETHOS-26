@@ -1,6 +1,7 @@
-local i18n = assert(loadfile("i18n.lua"))()
-local summaryModule
-local summaryApi
+local i18n = assert(loadfile("SCRIPTS:/MultiDash/i18n.lua"))()
+local telemetry = assert(loadfile("SCRIPTS:/MultiDash/telemetry.lua"))()
+local settings = telemetry.settings
+local BLACK = lcd.RGB(0, 0, 0)
 local LINK_MIN_GRACE = 5
 local AUDIO_PATH = "SCRIPTS:/MultiDash/audio/"
 local currentFont
@@ -10,9 +11,10 @@ local currentTextScale = 1
 local metricText, metricFont, metricW, metricH
 local TEXT_SCALE_SMALL, TEXT_SCALE_MEDIUM, TEXT_SCALE_LARGE = 0.82, 1.70, 2.28
 local fontS, fontL, fontXL, fontXXL = _G.FONT_S, _G.FONT_L, _G.FONT_XL, _G.FONT_XXL
+local fontXS, fontXXS = _G.FONT_XS, _G.FONT_XXS
 local MAX_MODEL_IMAGE_BYTES = 350 * 1024
 local MAX_MODEL_IMAGE_WIDTH, MAX_MODEL_IMAGE_HEIGHT = 480, 320
-local MIN_MODEL_IMAGE_RAM = MAX_MODEL_IMAGE_WIDTH * MAX_MODEL_IMAGE_HEIGHT * 2 + 128 * 1024
+local MIN_MODEL_IMAGE_RAM = MAX_MODEL_IMAGE_WIDTH * MAX_MODEL_IMAGE_HEIGHT * 4 + 128 * 1024
 
 local function preset(small, medium, large)
     return currentFontSetting == 1 and small or (currentFontSetting == 3 and large or medium)
@@ -94,12 +96,13 @@ local function windowSize(a, b, c, d)
 end
 local function isUsableWidgetSize(w, h)
     w, h = math.floor(w), math.floor(h)
+    -- Native fonts cannot fit two gauges in the shorter zones.
+    if h < 236 then return false end
     if (w == 784 and (h == 236 or h == 258 or h == 270 or h == 294 or h == 316))
-        or (w == 472 and (h == 191 or h == 210))
         or (w == 630 and (h == 236 or h == 258)) then
         return true
     end
-    if w < 460 or h < 185 then return false end
+    if w < 460 then return false end
     local ratio = w / h
     return ratio >= 1.45 and ratio <= 3.35
 end
@@ -143,7 +146,6 @@ local palettes = {
         secondary = lcd.RGB(203, 213, 225),
         neutral = lcd.RGB(226, 232, 240),
         outline = lcd.RGB(78, 96, 113),
-        barFrame = lcd.RGB(91, 108, 124),
         batteryEmpty = lcd.RGB(12, 16, 20),
         good = lcd.RGB(48, 209, 133),
         warn = lcd.RGB(255, 174, 66),
@@ -161,7 +163,6 @@ local palettes = {
         secondary = lcd.RGB(61, 74, 88),
         neutral = lcd.RGB(42, 55, 69),
         outline = lcd.RGB(151, 165, 180),
-        barFrame = lcd.RGB(120, 135, 150),
         batteryEmpty = lcd.RGB(222, 228, 235),
         good = lcd.RGB(0, 145, 91),
         warn = lcd.RGB(205, 104, 0),
@@ -172,7 +173,9 @@ local palettes = {
     },
 }
 local function theme(widget)
-    return widget and tonumber(widget.themeMode) == 2 and palettes.light or palettes.dark
+    local mode = widget and widget.themeMode or 3
+    if mode == 3 then mode = (not lcd.darkMode or lcd.darkMode()) and 1 or 2 end
+    return mode == 2 and palettes.light or palettes.dark
 end
 local function setAvailableFont(a, b, c, d)
     local font = a or b or c or d
@@ -198,6 +201,8 @@ local function setFontSize(size)
     end
 end
 local function textFits(text, maxW, maxH)
+    -- Some radios omit Chinese glyphs from XL/XXL; use the smaller text fonts.
+    if (currentFont == fontXL or currentFont == fontXXL) and text:find("[\228-\233]") then return false end
     local width, height = textMetrics(text)
     return (not maxW or width <= maxW) and (not maxH or height <= maxH)
 end
@@ -206,24 +211,29 @@ local function setFittingFont(size, text, maxW, maxH)
     if textFits(text, maxW, maxH) then return end
     if size == "huge" then
         setFontSize("small")
-        if currentFontSetting == 1 or textFits(text, maxW, maxH) then return end
+        if textFits(text, maxW, maxH) then return end
     end
     if currentFontSetting == 3 then
         setAvailableFont(fontL, fontS, fontXL)
         if textFits(text, maxW, maxH) then return end
     end
     setAvailableFont(fontS, fontL, fontXL, fontXXL)
+    if textFits(text, maxW, maxH) then return end
+    setAvailableFont(fontXS, fontS, fontL)
+    if textFits(text, maxW, maxH) then return end
+    setAvailableFont(fontXXS, fontXS, fontS)
 end
 local fitText
 local function drawSizePrompt(w, c, scale, scrW, scrH)
     lcd.color(c.bg)
     lcd.drawFilledRectangle(0, 0, scrW, scrH)
-    local msg = T(w, "Use Single Large Widget")
+    local msg = T(w, "Widget too small")
     setFittingFont("huge", msg, math.max(1, scrW - 12), math.max(1, scrH - 4))
     msg = fitText(msg, math.max(1, scrW - 12))
     local tw = getTextW(msg) or 0
     local x = math.max(0, math.floor((scrW - tw) / 2))
-    local y = math.max(0, math.floor(scrH / 2) - px(18, scale, 10, 24))
+    if getTextH(msg) > scrH then return end
+    local y = math.max(0, math.floor((scrH - getTextH(msg)) / 2))
     lcd.color(c.bad)
     drawText(x, y, msg)
     for i = 1, px(2, scale, 1, 3) do
@@ -292,111 +302,24 @@ local function safeMember(obj, key)
     local ok, value = pcall(member, obj, key)
     return ok and value or nil
 end
-local function getVal(src)
-    if not src then
-        return 0, false
-    end
-    local t = type(src)
-    if t == "number" or t == "string" or t == "boolean" then
-        local value = finiteNumber(src)
-        return value or 0, value ~= nil
-    end
-    if t == "table" or t == "userdata" then
-        local valueMember = safeMember(src, "value")
-        if type(valueMember) == "function" then
-            local ok, value = pcall(valueMember, src)
-            value = ok and finiteNumber(value) or nil
-            return value or 0, value ~= nil
-        end
-        if type(valueMember) == "number" or type(valueMember) == "string"
-            or type(valueMember) == "boolean" then
-            local value = finiteNumber(valueMember)
-            return value or 0, value ~= nil
-        end
-    end
-    local s
-    if system and type(system.getSource) == "function" then
-        local ok, resolved = pcall(system.getSource, src)
-        if ok then s = resolved end
-    end
-    if s and type(s.value) == "function" then
-        local ok, value = pcall(s.value, s)
-        value = ok and finiteNumber(value) or nil
-        return value or 0, value ~= nil
-    end
-    return 0, false
-end
-local function sourceName(src, fallback)
-    local kind = type(src)
-    if kind ~= "table" and kind ~= "userdata" then return fallback end
-    local nameMember = src and safeMember(src, "name")
-    if type(nameMember) == "function" then
-        local ok, nm = pcall(nameMember, src)
-        if ok and nm and nm ~= "" then
-            return tostring(nm)
-        end
-    end
-    return fallback
+local getVal = telemetry.get
+local sourceName = telemetry.name
+local function sourceConfigured(src)
+    return src ~= nil and src ~= false and src ~= 0 and src ~= "" and src ~= "---"
 end
 local function sourcePresent(src)
-    if src == nil or src == false or src == 0 or src == "" or src == "---" then return false end
-    local kind = type(src)
-    if kind ~= "table" and kind ~= "userdata" then return true end
-    local name = safeMember(src, "name")
-    if type(name) == "function" then
-        local ok
-        ok, name = pcall(name, src)
-        if not ok then return true end
-        name = name and tostring(name) or ""
-        return name ~= "" and name ~= "---"
-    end
-    return true
+    if not sourceConfigured(src) then return false end
+    if type(src) == "string" then return true end
+    if CATEGORY_NONE ~= nil and telemetry.call(src, "category") == CATEGORY_NONE then return false end
+    local name = telemetry.call(src, "name")
+    return name == nil or (name ~= "" and name ~= "---")
 end
-local function sourceUnit(src)
-    local kind = type(src)
-    if kind ~= "table" and kind ~= "userdata" then return "" end
-    local unit = src and safeMember(src, "stringUnit")
-    if type(unit) == "function" then
-        local ok, value = pcall(unit, src)
-        if ok and value then return tostring(value) end
-    elseif unit then
-        return tostring(unit)
-    end
-    return ""
+local function sourceUnit(w, src)
+    local state = telemetry.entry(w, src)
+    return state and state.unitText or ""
 end
-local function filteredValue(w, key, raw, alpha)
-    raw = finiteNumber(raw) or 0
-    w._filtered = w._filtered or {}
-    local previous = finiteNumber(w._filtered[key])
-    local value = previous == nil and raw or previous + (raw - previous) * (alpha or 0.3)
-    w._filtered[key] = value
-    return value
-end
-local function switchBase(k)
-    if not k then
-        return nil
-    end
-    k = tostring(k)
-    return k:match("S[A-H]") or k:match("s[a-h]") or nil
-end
-local function trySourceMethod(method, key)
-    local fn = system and system[method]
-    if type(fn) ~= "function" or not key then return nil end
-    local ok, source = pcall(fn, key)
-    return ok and source or nil
-end
-local function resolveSwitch(val)
-    if not val or val == "" then
-        return nil
-    end
-    local upper, lower = tostring(val):upper(), tostring(val):lower()
-    local base = switchBase(val)
-    local sw = trySourceMethod("getSource", val) or trySourceMethod("getSource", upper) or trySourceMethod("getSource", lower)
-    if not sw and base then sw = trySourceMethod("getSource", base:upper()) or trySourceMethod("getSource", base:lower()) end
-    sw = sw or trySourceMethod("getSwitch", val) or trySourceMethod("getSwitch", upper) or trySourceMethod("getSwitch", lower)
-    if not sw and base then sw = trySourceMethod("getSwitch", base:upper()) or trySourceMethod("getSwitch", base:lower()) end
-    if sw then return sw end
-    return nil
+local function filteredValue(w, key, raw)
+    return w._filtered and w._filtered[key] or raw
 end
 local function formatTime(seconds)
     local m = math.floor(seconds / 60)
@@ -404,12 +327,19 @@ local function formatTime(seconds)
     return string.format("%02d:%02d", m, s)
 end
 
+local sourceHasValue
 local function timerSeconds(w)
-    return (w and w.timerSource and getVal(w.timerSource)) or (w and w.flightTime) or 0
+    if w and w.timerSource then
+        local value, readable = getVal(w, w.timerSource)
+        return sourceHasValue(w, w.timerSource, true, value, readable) and value or nil
+    end
+    return (w and w.flightTime) or 0
 end
 
 local function timerText(w)
-    local seconds = clamp(math.floor(finiteNumber(timerSeconds(w)) or 0), 0, 359999)
+    local measured = finiteNumber(timerSeconds(w))
+    if measured == nil then return "--" end
+    local seconds = clamp(math.floor(measured), 0, 359999)
     if w._timerTextSeconds ~= seconds then
         w._timerTextSeconds, w._timerText = seconds, formatTime(seconds)
     end
@@ -451,20 +381,20 @@ local function formatAmps(v)
     if math.abs(v) >= 1000 then return formatValue(v / 1000) .. "kA" end
     return formatValue(v) .. "A"
 end
-local batteryProfiles = {
-    {3.7, 3.0, 4.2, {3.0, 0, 3.58, 10, 3.66, 20, 3.72, 30, 3.77, 40, 3.81, 50,
-        3.86, 60, 3.90, 70, 3.95, 80, 4.01, 90, 4.15, 100, 4.2, 100}},
-    {3.8, 3.0, 4.35, {3.0, 0, 3.44, 10, 3.54, 20, 3.61, 30, 3.68, 40, 3.74, 50,
-        3.82, 60, 3.90, 70, 3.98, 80, 4.05, 90, 4.30, 100, 4.35, 100}},
-    {3.6, 2.85, 4.2, {2.85, 0, 3.20, 10, 3.38, 20, 3.53, 30, 3.61, 40, 3.72, 50,
-        3.82, 60, 3.90, 70, 3.99, 80, 4.07, 90, 4.16, 100, 4.2, 100}},
-    {3.3, 2.0, 3.6, {2.0, 0, 3.15, 10, 3.22, 20, 3.25, 30, 3.26, 40, 3.27, 50,
-        3.28, 60, 3.29, 70, 3.30, 80, 3.31, 90, 3.35, 100, 3.6, 100}},
-    {1.2, 1.0, 1.45, {1.0, 0, 1.16, 10, 1.20, 20, 1.22, 30, 1.24, 40, 1.25, 50,
-        1.26, 60, 1.27, 70, 1.28, 80, 1.31, 90, 1.40, 100, 1.45, 100}},
+local batteryCurves = {
+    {3.0, 0, 3.58, 10, 3.66, 20, 3.72, 30, 3.77, 40, 3.81, 50,
+        3.86, 60, 3.90, 70, 3.95, 80, 4.01, 90, 4.15, 100, 4.2, 100},
+    {3.0, 0, 3.44, 10, 3.54, 20, 3.61, 30, 3.68, 40, 3.74, 50,
+        3.82, 60, 3.90, 70, 3.98, 80, 4.05, 90, 4.30, 100, 4.35, 100},
+    {2.85, 0, 3.20, 10, 3.38, 20, 3.53, 30, 3.61, 40, 3.72, 50,
+        3.82, 60, 3.90, 70, 3.99, 80, 4.07, 90, 4.16, 100, 4.2, 100},
+    {2.0, 0, 3.15, 10, 3.22, 20, 3.25, 30, 3.26, 40, 3.27, 50,
+        3.28, 60, 3.29, 70, 3.30, 80, 3.31, 90, 3.35, 100, 3.6, 100},
+    {1.0, 0, 1.16, 10, 1.20, 20, 1.22, 30, 1.24, 40, 1.25, 50,
+        1.26, 60, 1.27, 70, 1.28, 80, 1.31, 90, 1.40, 100, 1.45, 100},
 }
-local function batteryProfile(w)
-    return batteryProfiles[clamp(math.floor(tonumber(w.batteryType) or 1), 1, #batteryProfiles)]
+local function batteryCurve(w)
+    return batteryCurves[clamp(math.floor(tonumber(w.batteryType) or 1), 1, #batteryCurves)]
 end
 local batteryThresholds = {
     {4.15, 3.75, 3.45}, {4.25, 3.85, 3.50}, {4.10, 3.60, 3.20},
@@ -486,15 +416,14 @@ local function applyBatteryType(w, value)
     w._batteryLevels = nil
 end
 local function applyProfile(w, value)
-    local profile = clamp(math.floor(tonumber(value) or 1), 1, 5)
-    w.powerProfile = profile
-    w.powerSourceType = profile == 4 and 2 or 1
-    w.batteryMode = profile == 2 and 2 or 1
-    w.rotorwingMode = profile == 3 and 2 or 1
+    w.powerProfile = clamp(math.floor(tonumber(value) or 1), 1, 5)
 end
 
 local function textPrefix(text, count, utf8Text)
-    if not utf8Text then return text:sub(1, count) end
+    if not utf8Text then
+        while count > 0 and text:byte(count + 1) and text:byte(count + 1) >= 128 and text:byte(count + 1) < 192 do count = count - 1 end
+        return text:sub(1, count)
+    end
     local nextByte = utf8.offset(text, count + 1)
     return text:sub(1, nextByte and nextByte - 1 or #text)
 end
@@ -519,7 +448,7 @@ fitText = function(txt, maxW)
     end
     return textPrefix(txt, low, utf8Length) .. "."
 end
-local function fitStatusText(label, state, maxW, scale)
+local function fitStatusText(label, state, maxW)
     local suffix = ": " .. state
     local txt = label .. suffix
     setFontSize("large")
@@ -536,67 +465,32 @@ local function fitStatusText(label, state, maxW, scale)
     end
     return fitText(label, maxW - suffixW) .. suffix
 end
-local function armValueActive(value)
-    if type(value) == "boolean" then
-        return value
-    end
-    value = finiteNumber(value) or 0
+local function switchActive(w)
+    local value, valid = getVal(w, w.armSwitch)
+    if not valid then return w._armed or false end
     return value > 0
 end
-local function switchActive(sw, key)
-    if not sw and key then
-        sw = resolveSwitch(key)
+local modelSession = {count = 0}
+local function attachModel(w, restored)
+    local key = model.path and model.path() or model.name()
+    if modelSession.key ~= key then modelSession = {key = key, count = 0} end
+    -- A widget loaded later may still have the higher total from before an edit.
+    if restored and not modelSession.countEdited then
+        modelSession.count = math.max(modelSession.count, w.flightCount or 0)
     end
-    if not sw then
-        return false
-    end
-    local t = type(sw)
-    if t == "number" then
-        return armValueActive(sw)
-    end
-    if t == "string" then
-        local value = tonumber(sw)
-        if value then
-            return armValueActive(value)
-        end
-        local resolved = resolveSwitch(sw)
-        return resolved and resolved ~= sw and switchActive(resolved, nil) or false
-    end
-    if t == "table" or t == "userdata" then
-        local activeMember = safeMember(sw, "active")
-        if type(activeMember) == "function" then
-            local ok, v = pcall(activeMember, sw)
-            if ok then
-                return armValueActive(v)
-            end
-        end
-        local valueMember = safeMember(sw, "value")
-        if type(valueMember) == "function" then
-            local ok, v = pcall(valueMember, sw)
-            if ok then
-                return armValueActive(v)
-            end
-        end
-        if type(valueMember) == "number" or type(valueMember) == "string" then
-            return armValueActive(valueMember)
-        end
-    end
-    return armValueActive(getVal(sw))
+    w._modelSession, w.flightCount = modelSession, modelSession.count
 end
 local function create()
-    return {
+    local w = {
         armDelay = 5,
         inFlightScreen = 1,
         cellCount = 0,
         batteryType = 1,
         language = i18n.systemDefault(),
-        themeMode = 1,
+        themeMode = 3,
         fontSize = 2,
         batteryStyle = 1,
         powerProfile = 1,
-        powerSourceType = 1,
-        batteryMode = 1,
-        rotorwingMode = 1,
         rpmMax = 8000,
         rpmWarn = 6400,
         flightMinSeconds = 15,
@@ -611,86 +505,98 @@ local function create()
         linkMid = 80,
         linkMode = 1,
         currentHigh = 60,
-        currentMid = 35,
         fuelHigh = 40,
         fuelMid = 20,
-        fuelMode = 1,
-        field1High = 0,
-        field1Mid = 0,
-        field1Mode = 1,
-        field2High = 0,
-        field2Mid = 0,
-        field2Mode = 2,
-        field3High = 0,
-        field3Mid = 0,
-        field3Mode = 2,
         field4High = 80,
         field4Mid = 30,
-        field4Mode = 1,
-        telemetry4High = 80,
-        telemetry4Mid = 30,
-        telemetry4Mode = 1,
         flightActive = false,
-        postFlight = false,
         flightStart = 0,
         flightTime = 0,
         flightCount = 0,
         dirty = false,
         dirtyAt = 0,
         nextRefresh = 0,
+        usablePercent = 80,
+        capacity = 0,
+        _revision = 0,
     }
+    attachModel(w)
+    i18n.prepare(w)
+    return w
 end
-local function storageCall(method, widget)
-    local chunk = loadfile("storage.lua")
-    if not chunk then return false end
+local function storageCall(method, w)
+    local chunk, err = loadfile("SCRIPTS:/MultiDash/storage.lua")
+    if not chunk then return false, err end
     local ok, module = pcall(chunk)
-    if not ok or type(module) ~= "table" then return false end
-    local fn = module[method]
-    if type(fn) ~= "function" then return false end
-    return fn(widget, i18n.valid)
+    if not ok then return false, module end
+    return pcall(module[method], w, i18n.valid, settings)
 end
-local function read(widget) return storageCall("read", widget) end
-local function write(widget) return storageCall("write", widget) end
-local function flush(w)
-    if w and w.dirty and write(w) then
-        w.dirty = false
-        return true
+local function read(w)
+    local ok, loaded = storageCall("read", w)
+    w._loaded = ok and loaded or false
+    w._readFailed = not w._loaded
+    if not ok then w.saveError = tostring(loaded) end
+    if w._loaded then attachModel(w, true) end
+    i18n.prepare(w)
+    telemetry.clear(w)
+    return w._loaded
+end
+local function write(w)
+    local session = w._modelSession
+    if session then
+        w.flightCount = session.count
     end
+    local armValue = finiteNumber(telemetry.call(w.armSwitch, "value"))
+    local ok, saved
+    if w._armed or w.flightActive or w.armSeenAt or (armValue and armValue > 0) then
+        if w.savePending then settings.mark(w) end
+        ok, saved = pcall(function()
+            if w._storedId then settings.reference(w._storedId, w._storedOwner) end
+            return not w._readFailed and not w.dirty
+        end)
+    else
+        ok, saved = storageCall("write", w)
+    end
+    if not ok then
+        if w._storedId then pcall(settings.reference, w._storedId, w._storedOwner) end
+        w.saveError = tostring(saved); w.dirty, w.dirtyAt = true, os.clock() + 4.5
+    end
+    return ok and saved
+end
+local function setupMemoryAvailable(w)
+    local getMemory = system.getMemoryUsage
+    -- Leave room for the dashboard when older firmware retains settings handlers.
+    if not getMemory or (getMemory().luaRamAvailable or math.huge) >= 256 * 1024 then return true end
+    collectgarbage("collect")
+    if (getMemory().luaRamAvailable or math.huge) >= 256 * 1024 then return true end
+    form.addLine(T(w, "Low Lua memory"))
+    form.addLine(T(w, "Restart to edit setup"))
     return false
 end
-local function configure(widget)
-    local chunk = loadfile("config.lua")
-    if not chunk then return end
-    local ok, module = pcall(chunk)
-    if ok and module and module.configure then
-        module.configure(widget, {
-            clamp = clamp,
-            languageCodes = i18n.codes,
-            sourcePresent = sourcePresent,
-            tr = i18n.text,
-            applyBatteryType = applyBatteryType,
-            applyProfile = applyProfile,
-        })
+local config
+local function configure(w)
+    if not setupMemoryAvailable(w) then return end
+    if not config then
+        local chunk, err = loadfile("SCRIPTS:/MultiDash/config.lua")
+        if not chunk then w.saveError = err; return end
+        config = chunk()
     end
+    config.configure(w, {
+        clamp = clamp, languageCodes = i18n.codes, sourcePresent = sourcePresent,
+        tr = i18n.text, applyBatteryType = applyBatteryType, applyProfile = applyProfile,
+        setupMemoryAvailable = function() return setupMemoryAvailable(w) end, armed = switchActive, telemetry = telemetry,
+        changed = function()
+            i18n.prepare(w); telemetry.clear(w); settings.mark(w)
+        end,
+    })
 end
-local function score(w, prefix, value, c)
-    local high = prefix == "rpm" and (w.rpmMax or 8000) or (w[prefix .. "High"] or 0)
-    local mid = prefix == "rpm" and (w.rpmWarn or 6400) or (w[prefix .. "Mid"] or 0)
+local function score(w, value, c)
+    local high, mid = w.linkHigh or 0, w.linkMid or 0
     if high == 0 and mid == 0 then return c.neutral, "INFO" end
     if high < mid then
         high, mid = mid, high
     end
-    if prefix == "current" then
-        if value >= high then
-            return c.bad, ":("
-        end
-        if value >= mid then
-            return c.warn, ":|"
-        end
-        return c.good, ":)"
-    end
-    local mode = prefix == "rpm" and 2 or (w[prefix .. "Mode"] or 1)
-    if mode == 2 then
+    if w.linkMode == 2 then
         if value < mid then
             return c.good, ":)"
         end
@@ -707,83 +613,16 @@ local function score(w, prefix, value, c)
     end
     return c.bad, ":("
 end
-local function statStatus(w, key, st, c)
-    if key == "battTotal" then
-        return c.neutral, "INFO"
-    end
-    local prefix = (key == "batt1" or key == "batt2") and "batt" or key
-    local mode = prefix == "rpm" and 2 or (w[prefix .. "Mode"] or 1)
-    local value = (prefix == "current" or mode == 2) and st.max or st.min
-    local col, face = score(w, prefix, value, c)
-    if face == "INFO" then return col, face end
-    if face == ":)" then
-        return col, "OK :)"
-    end
-    if face == ":|" then
-        return col, "WARN"
-    end
-    return col, "BAD :("
+local function powerValue(w, src)
+    if w.powerProfile == 4 and (not w.field4Source or src == w.field4Source) then return getVal(w, src) end
+    return telemetry.scaled(w, src, "V")
 end
-local function drawPostFlight(w, c, scale, scrW, scrH)
-    if not summaryModule then
-        local chunk = loadfile("summary.lua")
-        if not chunk then return end
-        local ok, module = pcall(chunk)
-        if not ok or type(module) ~= "table" then return end
-        summaryModule = module
-        summaryApi = {
-            px = px,
-            getTextW = getTextW,
-            getTextH = getTextH,
-            setFontSize = setFontSize,
-            setFittingFont = setFittingFont,
-            timerText = timerText,
-            flightCountText = flightCountText,
-            formatValue = formatValue,
-            fitText = fitText,
-            statStatus = statStatus,
-            roundPanel = roundPanel,
-            tr = i18n.text,
-        }
-    end
-    summaryModule.draw(w, c, scale, scrW, scrH, summaryApi)
-end
-local function resetStats(w)
-    w.stats, w.statOrder = {}, {}
-end
-local function pushStat(w, key, label, value)
-    if value == nil then
-        return
-    end
-    if not w.stats then
-        resetStats(w)
-    end
-    if not w.stats[key] then
-        w.stats[key] = {
-            label = label,
-            min = value,
-            max = value,
-        }
-        w.statOrder[#w.statOrder + 1] = key
-    else
-        local st = w.stats[key]
-        st.label = label
-        if value < st.min then
-            st.min = value
-        end
-        if value > st.max then
-            st.max = value
-        end
-    end
-end
-local function cellsFor(w, batt)
-    batt = finiteNumber(batt) or 0
-    local cells = finiteNumber(w.cellCount) or 0
-    if batt <= 0 then return cells >= 1 and cells or 0 end
-    if cells >= 1 then
-        return cells
-    end
-    return 0
+local function capacityPercent(w)
+    local capacity = w.capacity or 0
+    if capacity <= 0 or not w.consumedSource then return nil end
+    local used, valid = telemetry.scaled(w, w.consumedSource, "mAh")
+    if not valid or used < 0 then return nil end
+    return clamp(100 * (1 - used / (capacity * w.usablePercent / 100)), 0, 100)
 end
 local function curvePercent(curve, voltage)
     if voltage <= curve[1] then
@@ -802,29 +641,32 @@ local function curvePercent(curve, voltage)
     end
     return 100
 end
-local sourceHasValue
-local function batteryFuelPercent(w, batt)
+local function batteryFuelPercent(w, batt, readable)
     if w.field4Source then
-        local value, readable = getVal(w.field4Source)
-        if sourceHasValue(w.field4Source, true, value, readable) then
+        local value, fieldReadable = getVal(w, w.field4Source)
+        if sourceHasValue(w, w.field4Source, true, value, fieldReadable) then
             return clamp(value, 0, 100)
         end
-    end
-    if not w.batterySource then
         return nil
     end
+    local remaining = capacityPercent(w)
+    if remaining ~= nil and w.powerProfile ~= 4 then return remaining end
+    if not w.batterySource then return nil end
     batt = finiteNumber(batt) or 0
-    if (w.powerSourceType or 1) == 2 then
+    if not sourceHasValue(w, w.batterySource, w.powerProfile == 4, batt, readable) then
+        return nil
+    end
+    if w.powerProfile == 4 then
         return clamp(batt, 0, 100)
     end
     if batt <= 0 then
         return 0
     end
-    local cells = cellsFor(w, batt)
+    local cells = w.cellCount
     if cells < 1 then
         return nil
     end
-    return clamp(curvePercent(batteryProfile(w)[4], batt / cells), 0, 100)
+    return clamp(curvePercent(batteryCurve(w), batt / cells), 0, 100)
 end
 local function batteryIconRatio(w, perCell, batt)
     if not batt or batt <= 0 or not perCell or perCell <= 0 then
@@ -870,47 +712,52 @@ local function batteryColor(w, c, key, perCell)
     return level == 3 and c.good or (level == 2 and c.warn or c.bad)
 end
 local function powerInfo(w, c)
-    local measured, readable = getVal(w.batterySource)
-    local fuelMode = (w.powerSourceType or 1) == 2
-    local online = sourceHasValue(w.batterySource, fuelMode, measured, readable)
+    local fuelMode = w.powerProfile == 4
+    local source = fuelMode and (w.field4Source or w.batterySource) or w.batterySource
+    local measured, readable = powerValue(w, source)
+    local online = sourceHasValue(w, source, fuelMode, measured, readable)
         and (fuelMode or measured > 0)
-    local raw = online and filteredValue(w, "battery1", measured, 0.25) or 0
-    local value = raw
+    local raw = online and filteredValue(w, fuelMode and "fuel" or "battery1", measured) or 0
     local percent
     local ratio = 0
     local perCell = 0
     local color = c.bad
     if fuelMode then
-        value = batteryFuelPercent(w, raw) or raw
-        percent = clamp(value, 0, 100)
+        percent = clamp(raw, 0, 100)
         color = percent >= (w.fuelHigh or 40) and c.good or (percent >= (w.fuelMid or 20) and c.warn or c.bad)
     else
-        local cells = cellsFor(w, raw)
+        local cells = w.cellCount
         if raw > 0 and cells > 0 then
             perCell = raw / cells
         end
-        percent = batteryFuelPercent(w, raw)
+        percent = batteryFuelPercent(w, raw, readable)
         ratio = batteryIconRatio(w, perCell, raw)
-        color = batteryColor(w, c, "battery1", perCell)
+        color = batteryColor(w, c, "battery1", (select(1, powerValue(w, w.batterySource))) / math.max(1, cells))
     end
     local info = w._powerInfo
     if not info then info = {}; w._powerInfo = info end
-    info.raw, info.value, info.percent, info.ratio = raw, value, percent, ratio
-    info.perCell, info.color, info.fuelMode = perCell, color, fuelMode
-    info.online, info.needsCells = online, online and not fuelMode and cellsFor(w, raw) < 1
-    info.gauge = fuelMode or tonumber(w.batteryStyle) == 2
+    local voltage
+    if fuelMode and w.field4Source then
+        local measuredVoltage, voltageReadable = telemetry.scaled(w, w.batterySource, "V")
+        if measuredVoltage > 0 and sourceHasValue(w, w.batterySource, false, measuredVoltage, voltageReadable) then
+            voltage = filteredValue(w, "battery1", measuredVoltage)
+        end
+    end
+    info.raw, info.percent, info.ratio, info.voltage = raw, percent, ratio, voltage
+    info.color, info.fuelMode = color, fuelMode
+    info.online, info.needsCells = online, online and not fuelMode and w.cellCount < 1
     return info
 end
 
 local function batteryPackInfo(w, c, src, slot, info)
     info = info or {}
-    local measured, readable = getVal(src)
-    local online = measured > 0 and sourceHasValue(src, false, measured, readable)
-    local raw = online and filteredValue(w, "battery" .. slot, measured, 0.25) or 0
-    local cells = cellsFor(w, raw)
+    local measured, readable = telemetry.scaled(w, src, "V")
+    local online = measured > 0 and sourceHasValue(w, src, false, measured, readable)
+    local raw = online and filteredValue(w, "battery" .. slot, measured) or 0
+    local cells = w.cellCount
     local perCell = raw > 0 and cells > 0 and raw / cells or 0
-    local percent = perCell > 0 and clamp(curvePercent(batteryProfile(w)[4], perCell), 0, 100) or nil
-    local color = batteryColor(w, c, "battery" .. slot, perCell)
+    local percent = capacityPercent(w) or (perCell > 0 and clamp(curvePercent(batteryCurve(w), perCell), 0, 100) or nil)
+    local color = batteryColor(w, c, "battery" .. slot, measured / math.max(1, cells))
     info.raw, info.cells, info.perCell, info.percent = raw, cells, perCell, percent
     info.ratio, info.color = batteryIconRatio(w, perCell, raw), color
     info.online, info.needsCells = online, online and cells < 1
@@ -922,14 +769,12 @@ local function dualPowerInfo(w, c)
     if not info then info = {{}, {}}; w._dualPowerInfo = info end
     local first = batteryPackInfo(w, c, w.batterySource, 1, info[1])
     local second = batteryPackInfo(w, c, w.battery2Source, 2, info[2])
-    local totalRaw, totalReadable = getVal(w.totalBatterySource)
+    local totalRaw, totalReadable = telemetry.scaled(w, w.totalBatterySource, "V")
     local measuredTotal = totalRaw > 0
-        and sourceHasValue(w.totalBatterySource, false, totalRaw, totalReadable)
-        and filteredValue(w, "batteryTotal", totalRaw, 0.25) or nil
+        and sourceHasValue(w, w.totalBatterySource, false, totalRaw, totalReadable)
+        and filteredValue(w, "batteryTotal", totalRaw) or nil
     info.total = measuredTotal or (first.online and second.online and (first.raw + second.raw) or nil)
-    info.totalMeasured = measuredTotal ~= nil
     info.cells = first.cells + second.cells
-    info.delta = first.online and second.online and math.abs(first.raw - second.raw) or nil
     info.deltaPerCell = first.perCell > 0 and second.perCell > 0
         and math.abs(first.perCell - second.perCell) or nil
     info.color = (first.color == c.bad or second.color == c.bad) and c.bad
@@ -943,93 +788,72 @@ local function dualPowerInfo(w, c)
     return info
 end
 
-local function pushSourceStat(w, key, src, fallback, whole)
-    if not src then return end
-    local value, readable = getVal(src)
-    if sourceHasValue(src, true, value, readable) then
-        pushStat(w, key, sourceName(src, T(w, fallback)), whole and wholeNumber(value) or value)
-    end
-end
-
-local function updateStats(w)
-    local batt, battReadable = getVal(w.batterySource)
-    local dualMode = (w.powerSourceType or 1) ~= 2 and (w.batteryMode or 1) == 2
-    local percent = dualMode and nil or batteryFuelPercent(w, batt)
-    if dualMode then
-        local batt2, batt2Readable = getVal(w.battery2Source)
-        local total = sourceHasValue(w.totalBatterySource) and getVal(w.totalBatterySource) or nil
-        local cells1, cells2 = cellsFor(w, batt), cellsFor(w, batt2)
-        if batt > 0 and cells1 > 0
-            and sourceHasValue(w.batterySource, false, batt, battReadable) then
-            pushStat(w, "batt1", T(w, "Battery 1/cell"), batt / cells1)
+local flightStatSources = {
+    {"batterySource", "Battery", "V"}, {"battery2Source", "Battery 2", "V"},
+    {"rssiSource", "Link"}, {"currentSource", "Current", "A"}, {"rpmSource", "RPM"},
+    {"field1Source", "Tlm 1"}, {"field2Source", "Tlm 2"}, {"field3Source", "Tlm 3"},
+    {"telemetry4Source", "Tlm 4"}, {"field4Source", "Batt/Fuel %"},
+}
+local function updateFlightStats(w)
+    for i, spec in ipairs(flightStatSources) do
+        local src, unit = w[spec[1]], spec[3]
+        if i == 2 and w.powerProfile ~= 2 then src = nil end
+        if w.powerProfile == 4 then
+            if i == 1 then src, unit = w.field4Source or w.batterySource, nil end
+            if i == 10 then src = nil end
         end
-        if batt2 > 0 and cells2 > 0
-            and sourceHasValue(w.battery2Source, false, batt2, batt2Readable) then
-            pushStat(w, "batt2", T(w, "Battery 2/cell"), batt2 / cells2)
+        local value, valid
+        if unit then value, valid = telemetry.scaled(w, src, unit)
+        else value, valid = getVal(w, src) end
+        local statUnit = unit or sourceUnit(w, src)
+        local stat = w.flightStats[i]
+        if stat and (stat.source ~= src or stat.unit ~= statUnit) then w.flightStats[i], stat = nil, nil end
+        if sourceHasValue(w, src, true, value, valid) and (unit ~= "V" or value > 0) then
+            if not stat then
+                w.flightStats[i] = {source = src, label = sourceName(w, src, T(w, spec[2])),
+                    unit = statUnit, min = value, max = value}
+            else
+                stat.min, stat.max = math.min(stat.min, value), math.max(stat.max, value)
+            end
         end
-        total = total or (batt > 0 and batt2 > 0
-            and sourceHasValue(w.batterySource, false, batt, battReadable)
-            and sourceHasValue(w.battery2Source, false, batt2, batt2Readable)
-            and (batt + batt2) or nil)
-        if total then
-            pushStat(w, "battTotal", T(w, "Total voltage"), total)
-        end
-    elseif percent ~= nil and (w.powerSourceType or 1) == 2 then
-        pushStat(w, "fuel", sourceName(w.field4Source, T(w, "Fuel")), percent)
-    elseif batt > 0 and sourceHasValue(w.batterySource, false, batt, battReadable) then
-        local cells = cellsFor(w, batt)
-        if cells > 0 then
-            pushStat(w, "batt", T(w, "Battery/cell"), batt / cells)
-        end
-    end
-    pushSourceStat(w, "link", w.rssiSource, "Link", true)
-    pushSourceStat(w, "current", w.currentSource, "Current")
-    pushSourceStat(w, "rpm", w.rpmSource, "RPM")
-    pushSourceStat(w, "field1", w.field1Source, "Tlm 1")
-    pushSourceStat(w, "field2", w.field2Source, "Tlm 2")
-    pushSourceStat(w, "field3", w.field3Source, "Tlm 3")
-    pushSourceStat(w, "telemetry4", w.telemetry4Source, "Tlm 4")
-    if percent ~= nil and (w.powerSourceType or 1) ~= 2 then
-        pushStat(w, "field4", sourceName(w.field4Source, T(w, "Battery percentage")), percent)
     end
 end
 local function updateFlight(w, now)
     now = now or os.clock()
-    if not w.armSwitch and w.armSwitchKey and now >= (w.armResolveAt or 0) then
-        w.armSwitch = resolveSwitch(w.armSwitchKey)
-        w.armResolveAt = now + 2
+    local session = w._modelSession
+    if not session.owner and w.armSwitch and type(w.armSwitch) ~= "string" then session.owner = w end
+    if session.owner and session.owner ~= w then
+        local owner = session.owner
+        w.flightActive, w.flightStart, w.flightTime = owner.flightActive, owner.flightStart, owner.flightTime
+        w.armSeenAt = owner.armSeenAt
+        w.flightCount = session.count
+        w._armed = owner._armed or false
+        return w._armed
     end
-    local armed = switchActive(w.armSwitch, nil)
+    w.flightCount = session.count
+    local armed = switchActive(w)
+    w._armed = armed
     if armed then
-        w.postFlight = false
         if not w.armSeenAt then
             w.armSeenAt = now
         end
         if not w.flightActive and now - w.armSeenAt >= (w.armDelay or 5) then
             w.flightActive = true
-            w.postFlight = false
             w.flightStart = now
             w.flightTime = 0
-            w._flightSessionCounted = false
-            resetStats(w)
         end
     end
     if w.flightActive then
         w.flightTime = now - (w.flightStart or now)
-        updateStats(w)
     end
     if not armed then
         w.armSeenAt = nil
         if w.flightActive then
-            w.flightTime = now - (w.flightStart or now)
-            updateStats(w)
             w.flightActive = false
-            w.postFlight = true
-            if (w.flightTime or 0) >= (w.flightMinSeconds or 15) and not w._flightSessionCounted then
+            if (w.flightTime or 0) >= (w.flightMinSeconds or 15) then
                 w.flightCount = math.min(9999, (tonumber(w.flightCount) or 0) + 1)
-                w._flightSessionCounted = true
-                w.dirty = true
-                w.dirtyAt = now
+                session.count = w.flightCount
+                settings.mark(w)
             end
         end
     end
@@ -1044,10 +868,10 @@ local function updateLinkMinimum(w, now)
     if w.linkMinSource ~= src then
         w.linkMinSource, w.linkSeenAt, w.linkMin = src, nil, nil
     end
-    local measured, readable = getVal(src)
+    local measured, readable = getVal(w, src)
     local link = wholeNumber(measured)
     if not w.linkSeenAt then
-        if sourceHasValue(src, true, measured, readable) then
+        if sourceHasValue(w, src, true, measured, readable) then
             w.linkSeenAt = now
         end
         return
@@ -1055,17 +879,11 @@ local function updateLinkMinimum(w, now)
     if now - w.linkSeenAt < LINK_MIN_GRACE then
         return
     end
-    if not sourceHasValue(src, true, measured, readable) then return end
+    if not sourceHasValue(w, src, true, measured, readable) then return end
     if w.linkMin == nil or link < w.linkMin then
         w.linkMin = link
     end
 end
-local sourceValidityMethods = {
-    "isValid",
-    "valid",
-    "isAvailable",
-    "available",
-}
 local compactPairedFonts = {
     {fontS or fontL}, {fontL or fontS, fontS or fontL},
     {fontXL or fontL or fontS, fontL or fontS, fontS or fontL},
@@ -1076,92 +894,32 @@ local widePairedFonts = {
     {fontXXL or fontXL or fontL or fontS, fontXL or fontL or fontS,
         fontL or fontS, fontS or fontL},
 }
-sourceHasValue = function(src, allowZero, measured, readable)
-    if not src then
-        return false
-    end
-    local explicitlyValid
-    local t = type(src)
-    if t == "table" or t == "userdata" then
-        for i = 1, #sourceValidityMethods do
-            local fn = safeMember(src, sourceValidityMethods[i])
-            if type(fn) == "function" then
-                local ok, valid = pcall(fn, src)
-                if not ok then return false end
-                if ok and type(valid) == "boolean" then
-                    if not valid then return false end
-                    explicitlyValid = true
-                    break
-                end
-                if ok and type(valid) == "number" then
-                    if valid == 0 then return false end
-                    explicitlyValid = true
-                    break
-                end
-            elseif type(fn) == "boolean" or type(fn) == "number" then
-                if fn == false or fn == 0 then return false end
-                explicitlyValid = true
-                break
-            end
-        end
-    end
-    if measured == nil then measured, readable = getVal(src) end
-    if readable == false then return false end
-    if (finiteNumber(measured) or 0) ~= 0 then
-        return true
-    end
-    if not allowZero then
-        return false
-    end
-    if explicitlyValid ~= nil then
-        return explicitlyValid
-    end
-    return true
+sourceHasValue = function(w, src, allowZero, measured, readable)
+    local state = telemetry.entry(w, src)
+    if not state or not state.valid or readable == false then return false end
+    if measured == nil then measured = state.raw end
+    return measured ~= nil and (allowZero or measured ~= 0)
 end
-local function telemetryPresent(w)
-    local fuelMode = (w.powerSourceType or 1) == 2
-    if not fuelMode and (w.batteryMode or 1) == 2 then
-        local first, firstReadable = getVal(w.batterySource)
-        if first > 0 and sourceHasValue(w.batterySource, false, first, firstReadable) then return true end
-        local second, secondReadable = getVal(w.battery2Source)
-        return second > 0 and sourceHasValue(w.battery2Source, false, second, secondReadable)
-    end
-    if w.rssiSource then
-        return sourceHasValue(w.rssiSource)
-    end
-    if w.batterySource then
-        local value, readable = getVal(w.batterySource)
-        return sourceHasValue(w.batterySource, fuelMode, value, readable) and (fuelMode or value > 0)
-    end
-    if w.currentSource then
-        return sourceHasValue(w.currentSource, true)
-    end
-    if w.rpmSource then
-        return sourceHasValue(w.rpmSource, true)
-    end
-    if w.field1Source then
-        return sourceHasValue(w.field1Source, true)
-    end
-    if w.field2Source then
-        return sourceHasValue(w.field2Source, true)
-    end
-    if w.field3Source then
-        return sourceHasValue(w.field3Source, true)
-    end
-    if w.telemetry4Source then
-        return sourceHasValue(w.telemetry4Source, true)
-    end
-    if w.field4Source then
-        return sourceHasValue(w.field4Source, true)
-    end
-    return false
+local function liveValue(w, src)
+    local value, readable = getVal(w, src)
+    return sourceHasValue(w, src, true, value, readable) and value or nil
 end
+local function sourceText(w, src)
+    local state = telemetry.entry(w, src)
+    return state and state.text or "--"
+end
+local function currentText(w)
+    local value, valid = telemetry.scaled(w, w.currentSource, "A")
+    return valid and formatAmps(filteredValue(w, "current", value)) or "--"
+end
+local function telemetryPresent(w) return w.telemetryOnline == true end
 local function updateAudioCues(w, armed)
     local cue
-    local armSource = w.armSwitch or w.armSwitchKey
-    if sourcePresent(armSource) then
+    local armSource = w.armSwitch
+    if sourceConfigured(armSource) then
         if w._audioArmSource ~= armSource then
             w._audioArmSource, w._audioArmed = armSource, armed
+            if armed then cue = "armed" end
         elseif w._audioArmed ~= armed then
             cue = armed and "armed" or "disarm"
             w._audioArmed = armed
@@ -1169,9 +927,9 @@ local function updateAudioCues(w, armed)
     else
         w._audioArmSource, w._audioArmed = nil, nil
     end
-    local firstTelemetry = not w._telemetryCuePlayed and telemetryPresent(w)
+    local firstTelemetry = not w._modelSession.telemetryCuePlayed and telemetryPresent(w)
     if firstTelemetry then
-        w._telemetryCuePlayed = true
+        w._modelSession.telemetryCuePlayed = true
         if not cue then cue = "beep" end
     end
     if cue then playCue(cue) end
@@ -1201,29 +959,27 @@ local function drawNoTelemetry(w, c, scrW, scrH)
     end
 end
 local function statusActive(w)
-    local value = getVal(w.statusSource)
+    local value, valid = getVal(w, w.statusSource)
+    if not valid then return nil end
     local mode = tonumber(w.statusMode) or 1
     if mode == 2 then
         return value < 0
     end
     return value > 0
 end
-local function drawStatusBar(w, c, scale, x, y, width, height)
-    if not sourcePresent(w.statusSource) then
-        return
-    end
+local function drawStatusBar(w, c, scale, x, y, width, height, label)
     local active = statusActive(w)
-    local fill = active and c.good or c.bad
-    local label = sourceName(w.statusSource, T(w, "Status"))
-    local state = T(w, active and "On" or "Off"):upper()
+    local fill = active == nil and c.neutral or (active and c.good or c.bad)
+    local state = active == nil and "--" or T(w, active and "On" or "Off")
     local pad = px(8, scale, 4, 12)
-    local txt = fitStatusText(label, state, width - pad * 2, scale)
+    local txt = fitStatusText(label, state, width - pad * 2)
     roundPanel(x, y, width, height, fill, c.outline)
     setFittingFont("large", txt, width - pad * 2 - px(2, scale, 1, 2), height - 2)
+    txt = fitText(txt, width - pad * 2 - px(2, scale, 1, 2))
     local tx = x + math.floor((width - (getTextW(txt) or 0)) / 2)
     local ty = y + math.max(1, math.floor((height - getTextH(txt)) / 2))
     local bold = px(1, scale, 1, 2)
-    lcd.color(lcd.RGB(0, 0, 0))
+    lcd.color(BLACK)
     drawText(tx, ty, txt)
     drawText(tx + bold, ty, txt)
 end
@@ -1245,13 +1001,13 @@ local function drawGaugeLabel(cx, cy, text, deg, radius, mainLeft, mainW, topY, 
     drawHeavyText(tx, ty, text, weight)
 end
 local function drawFooterCurrent(w, c, scale, left, right, y, height, centerX)
-    if not sourcePresent(w.currentSource) or right <= left then return end
+    if not sourceConfigured(w.currentSource) or right <= left then return end
     local maxW = right - left
     if centerX then
         maxW = math.min(maxW, math.max(1,
             math.floor(math.min(centerX - left, right - centerX) * 2 + 1)))
     end
-    local text = formatAmps(filteredValue(w, "current", getVal(w.currentSource), 0.3))
+    local text = currentText(w)
     setFittingFont("small", text, maxW, height)
     text = fitText(text, maxW)
     local tw, th = getTextW(text) or 0, getTextH(text)
@@ -1266,7 +1022,7 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
     local largeFooter = currentTextScale >= TEXT_SCALE_LARGE
     local cx = centerX or (mainLeft + math.floor(mainW / 2))
     local showPercent = footerText ~= nil or batteryGauge or (w.fuelShowPercent or 1) ~= 2
-    local showCurrent = not verticalSide and sourcePresent(w.currentSource)
+    local showCurrent = not verticalSide and sourceConfigured(w.currentSource)
     local footerSpan = math.max(1, bottomY - topY)
     local gaugeFooter = math.min(math.max(1, footerSpan - 1), gaugeFooterHeight())
     local percentReserve = showPercent and gaugeFooter
@@ -1289,7 +1045,7 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
         lcd.color(c.text)
         local footerY = topY + math.floor(areaH / 2)
         local fallback = showPercent and (tostring(math.floor(pct + 0.5)) .. "%")
-            or (showCurrent and formatAmps(filteredValue(w, "current", getVal(w.currentSource), 0.3)) or T(w, "Fuel"):upper())
+        or (showCurrent and currentText(w) or T(w, "Fuel"))
         setFittingFont("large", fallback, mainW, percentReserve)
         if splitFooter and packVoltage then
             local voltageText = string.format("%.2fV", packVoltage)
@@ -1352,16 +1108,20 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
     end
     setFontSize("small")
     lcd.color(gaugeText)
-    local labelWeight = preset(1, 2, 3)
+    local labelWeight = r < 120 and 1 or preset(1, 2, 3)
     leftText = leftText or "E"
     midText = midText or "1/2"
     rightText = rightText or "F"
-    if verticalSide then
-        local labelR = r - px(48, scale, 30, 62)
+    local labelR = r - px(48, scale, 30, 62)
+    local labelH = math.max(1, math.floor((verticalSide and labelR or r) * 0.24))
+    setFittingFont("small", leftText .. midText .. rightText, r * 1.7, labelH)
+    if verticalSide and r >= 60 then
         drawGaugeLabel(cx, cy, leftText, startDeg, labelR, mainLeft, mainW, topY, cutY, labelWeight)
-        drawGaugeLabel(cx, cy, midText, startDeg + sweepDeg / 2, labelR, mainLeft, mainW, topY, cutY, labelWeight)
+        if getTextH(midText) <= labelH then
+            drawGaugeLabel(cx, cy, midText, startDeg + sweepDeg / 2, labelR, mainLeft, mainW, topY, cutY, labelWeight)
+        end
         drawGaugeLabel(cx, cy, rightText, startDeg + sweepDeg, labelR, mainLeft, mainW, topY, cutY, labelWeight)
-    else
+    elseif not verticalSide and r >= 60 then
         drawGaugeLabel(cx, cy, leftText, 180, r - px(56, scale, 34, 68), mainLeft, mainW, topY, cutY, labelWeight)
         drawGaugeLabel(cx, cy, midText, 270, r - px(70, scale, 44, 82), mainLeft, mainW, topY, cutY, labelWeight)
         drawGaugeLabel(cx, cy, rightText, 360, r - px(56, scale, 34, 68), mainLeft, mainW, topY, cutY, labelWeight)
@@ -1392,12 +1152,12 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
         lcd.drawLine(cx - r + px(10, scale, 5, 16), cutY, cx + r - px(10, scale, 5, 16), cutY)
     end
     if showPercent then
+        if footerText then packVoltage = nil end
         local percentText = footerText or (splitFooter and (tostring(math.floor(pct + 0.5)) .. "%")
-            or (T(w, batteryGauge and "Batt" or "Dash Fuel"):upper() .. " " .. tostring(math.floor(pct + 0.5)) .. "%")
+        or (T(w, batteryGauge and "Batt" or "Dash Fuel") .. " " .. tostring(math.floor(pct + 0.5)) .. "%")
         )
         local footerMaxH = math.max(12, percentReserve - 1)
-        local footerOverhang = px(5, scale, 3, 7)
-        local footerMaxW = verticalSide and math.min(mainW, r + footerOverhang * 2) or mainW
+        local footerMaxW = math.max(1, mainW - labelWeight * 2)
         if not (splitFooter and packVoltage) then
             if verticalSide and pairedFooterFont then
                 setExactFont(pairedFooterFont)
@@ -1418,6 +1178,9 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
                     largeFooter and math.max(1, mainW - 2) or (mainW - inset * 2),
                     footerMaxH)
             end
+            local inset = largeFooter and px(5, scale, 3, 6) or inset
+            percentText = fitText(percentText, math.max(0,
+                mainW - inset * 2 - (getTextW(voltageText) or 0) - px(5, scale, 3, 8) - labelWeight * 2))
             local voltageW = getTextW(voltageText) or 0
             local percentW = getTextW(percentText) or 0
             local footerTextH = getTextH(percentText)
@@ -1443,6 +1206,7 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
                     percentX - gap, percentY, footerTextH, cx)
             end
         else
+            percentText = fitText(percentText, footerMaxW)
             local footerTextH = getTextH(percentText)
             local percentY = math.max(cutY,
                 bottomY - footerTextH - px(6, scale, 4, 8))
@@ -1451,7 +1215,7 @@ local function drawFuelGauge(w, c, scale, mainLeft, mainW, topY, bottomY, fuelVa
                 local footerCenter = halfGauge == "left" and (cx - math.floor(r / 2))
                     or (mainLeft + math.floor(mainW / 2))
                 local textX = clamp(footerCenter - math.floor(textW / 2),
-                    mainLeft - footerOverhang, mainLeft + mainW - textW + footerOverhang)
+                    mainLeft, mainLeft + mainW - textW - labelWeight)
                 drawHeavyText(textX, percentY, percentText, labelWeight)
             else
                 drawHeavyText(cx - math.floor((getTextW(percentText) or 0) / 2), percentY, percentText, labelWeight)
@@ -1472,7 +1236,8 @@ end
 local function drawCardInline(c, scale, x, y, width, height, pad, label, value, color)
     local weight = currentFontSetting == 3 and 1 or 0
     setFittingFont("small", tostring(value or ""), width - pad * 2 - weight,
-        math.max(1, height))
+        math.max(1, height - 2))
+    if currentFont == fontXL and (label or ""):find("[\228-\233]") then setAvailableFont(fontL, fontS) end
     lcd.color(color or c.text)
     value = fitText(value, width - pad * 2)
     local valueW = getTextW(value) or 0
@@ -1516,9 +1281,9 @@ local function drawTimerCardV2(w, c, scale, x, y, width, height, label)
     setFittingFont("huge", value, math.max(1, valueMaxW - weight), valueMaxH)
     local valueFont = currentFont
     local valueW = getTextW(value) or 0
-    setFontSize("small")
-    lcd.color(c.muted)
     local labelW = math.max(0, width - pad * 3 - valueW)
+    setFittingFont("small", labelText, labelW, height - 2)
+    lcd.color(c.muted)
     drawText(x + pad, y + math.max(1, math.floor((height - getTextH(labelText)) / 2)), fitText(labelText, labelW))
     setExactFont(valueFont)
     valueW = getTextW(value) or 0
@@ -1529,20 +1294,50 @@ local function drawTimerCardV2(w, c, scale, x, y, width, height, label)
 end
 
 local function imageWithinLimit(path)
-    if not os or type(os.stat) ~= "function" then return true end
-    local ok, stat = pcall(os.stat, path)
-    if not ok or type(stat) ~= "table" then return true end
-    local size = stat.size or stat.length or stat.fileSize or stat.filesize
-    return type(size) ~= "number" or size <= MAX_MODEL_IMAGE_BYTES
+    local stat = os.stat and os.stat(path)
+    if stat and stat.size and stat.size > MAX_MODEL_IMAGE_BYTES then return false, nil, "Image exceeds 350 KiB" end
+    local file = io.open(path, "rb")
+    if not file then return false, nil, "Image missing" end
+    local head = file:read(32) or ""
+    local jpeg = head:sub(1, 2) == "\255\216"
+    if jpeg then head = head .. (file:read(32768 - #head) or "") end
+    file:close()
+    local width, height
+    if #head >= 24 and head:sub(1, 8) == "\137PNG\r\n\26\n" then
+        width, height = string.unpack(">I4I4", head, 17)
+    elseif #head >= 26 and head:sub(1, 2) == "BM" then
+        width, height = string.unpack("<i4i4", head, 19)
+        height = math.abs(height)
+    elseif jpeg then
+        local pos = 3
+        while pos + 8 <= #head and head:byte(pos) == 255 do
+            local marker = head:byte(pos + 1)
+            if marker == 255 then pos = pos + 1
+            else
+                local length = string.unpack(">I2", head, pos + 2)
+                if length < 2 or pos + 1 + length > #head then break end
+                if marker >= 192 and marker <= 207 and marker ~= 196 and marker ~= 200 and marker ~= 204 then
+                    height, width = string.unpack(">I2I2", head, pos + 5)
+                    break
+                end
+                pos = pos + 2 + length
+            end
+        end
+    end
+    if not width then return false, nil, "Use PNG, BMP or JPEG with a standard image header" end
+    if width and (width <= 0 or height <= 0 or width > MAX_MODEL_IMAGE_WIDTH or height > MAX_MODEL_IMAGE_HEIGHT) then
+        return false, nil, "Image exceeds 480x320"
+    end
+    return true, width and (width * height * 4 + 128 * 1024) or MIN_MODEL_IMAGE_RAM
 end
 
-local function bitmapMemoryAvailable()
+local function bitmapMemoryAvailable(needed)
     local fn = system and system.getMemoryUsage
     if type(fn) ~= "function" then return true end
     local ok, memory = pcall(fn)
     if not ok or type(memory) ~= "table" then return true end
     local free = tonumber(memory.luaBitmapsRamAvailable)
-    return not free or free >= MIN_MODEL_IMAGE_RAM
+    return not free or free >= (needed or MIN_MODEL_IMAGE_RAM)
 end
 
 local function bitmapDimensionsWithinLimit(bitmap)
@@ -1558,28 +1353,33 @@ local function bitmapDimensionsWithinLimit(bitmap)
         and (not height or height <= MAX_MODEL_IMAGE_HEIGHT)
 end
 
-local function modelBitmap(w)
+local function bundledBitmap()
+    if not defaultIconAttempted and lcd.loadBitmap then
+        defaultIconAttempted = true
+        local ok, loaded = pcall(lcd.loadBitmap, "SCRIPTS:/MultiDash/MultiDash.png")
+        if ok then defaultIconBmp = loaded end
+    end
+    return defaultIconBmp
+end
+
+local function prepareBitmap(w)
     if w.imageFile and w.imageFile ~= "" then
         if w.selectedFile ~= w.imageFile then
-            w.selectedBmp, w.selectedFile = nil, w.imageFile
-            if lcd.loadBitmap and imageWithinLimit(w.imageFile) and bitmapMemoryAvailable() then
+            w.selectedBmp, w.selectedFile, w.imageError = nil, w.imageFile, nil
+            local ok, allowed, needed, reason = pcall(imageWithinLimit, w.imageFile)
+            if not ok then reason, allowed = tostring(allowed), false end
+            if not allowed then w.imageError = reason
+            elseif not bitmapMemoryAvailable(needed) then w.imageError = "Not enough bitmap memory"
+            elseif lcd.loadBitmap then
                 local ok, loaded = pcall(lcd.loadBitmap, w.imageFile)
-                if ok and bitmapDimensionsWithinLimit(loaded) then w.selectedBmp = loaded end
+                if ok and bitmapDimensionsWithinLimit(loaded) then w.selectedBmp = loaded
+                else w.imageError = "Image missing, invalid or larger than 480x320" end
             end
         end
-        return w.selectedBmp
-    else
-        if w.selectedBmp then
-            w.selectedBmp, w.selectedFile = nil, nil
-        end
-        if not defaultIconAttempted and lcd.loadBitmap then
-            defaultIconAttempted = true
-            local ok, loaded = pcall(lcd.loadBitmap, "SCRIPTS:/MultiDash/MultiDash.png")
-            if ok then defaultIconBmp = loaded end
-        end
-        return defaultIconBmp
-    end
+    else w.selectedBmp, w.selectedFile, w.imageError = nil, nil, nil end
+    bundledBitmap()
 end
+local function modelBitmap(w) return w.selectedBmp or defaultIconBmp end
 
 local function drawTopStatusStripV2(w, c, scale, x, y, width, height, armed)
     if height <= 0 then return end
@@ -1594,8 +1394,9 @@ local function drawTopStatusStripV2(w, c, scale, x, y, width, height, armed)
     local pillW = clamp((getTextW(armedText) or 0) + pillPad * 2, px(70, scale, 58, 86), math.floor(width * 0.38))
     local textX = x + imgPad + imgW + px(8, scale, 4, 12)
     local textW = math.max(0, width - (textX - x) - pad * 2 - pillW)
-    if sourcePresent(w.statusSource) and textW > 0 then
-        drawStatusBar(w, c, scale, textX, y + imgPad, textW, height - imgPad * 2)
+    local statusLabel = sourceName(w, w.statusSource)
+    if statusLabel and textW > 0 then
+        drawStatusBar(w, c, scale, textX, y + imgPad, textW, height - imgPad * 2, statusLabel)
     end
     if armed then
         setFittingFont("small", armedText, pillW - px(8, scale, 4, 10), height - 4)
@@ -1604,44 +1405,60 @@ local function drawTopStatusStripV2(w, c, scale, x, y, width, height, armed)
         local pillY = y + math.floor((height - pillH) / 2)
         roundPanel(pillX, pillY, pillW, pillH, c.warn, c.outline)
         local txt = fitText(armedText, pillW - px(8, scale, 4, 10))
-        lcd.color(lcd.RGB(0, 0, 0))
+        lcd.color(BLACK)
         drawText(pillX + math.floor((pillW - (getTextW(txt) or 0)) / 2),
             pillY + math.max(1, math.floor((pillH - getTextH(txt)) / 2)), txt)
     end
 end
 
 local function drawLinkCardV2(w, c, scale, x, y, width, height)
-    local raw = getVal(w.rssiSource)
-    local link = wholeNumber(filteredValue(w, "link", raw, 0.35))
-    local unit = sourceUnit(w.rssiSource)
-    local linkName = string.lower(sourceName(w.rssiSource, ""))
+    local raw, readable = getVal(w, w.rssiSource)
+    local online = sourceHasValue(w, w.rssiSource, true, raw, readable)
+    local link = online and wholeNumber(filteredValue(w, "link", raw)) or 0
+    local unit = sourceUnit(w, w.rssiSource)
+    local sourceLabel = sourceName(w, w.rssiSource, "")
+    local linkName = string.lower(sourceLabel)
     local percentUnit = unit == "%" or unit:lower():find("percent", 1, true) ~= nil
         or (unit == "" and (linkName:find("lq", 1, true)
             or linkName:find("rqly", 1, true) or linkName:find("quality", 1, true)
             or linkName:find("vfr", 1, true)))
-    local col = w.rssiSource and score(w, "link", link, c) or c.neutral
+    local col = online and score(w, link, c) or c.neutral
     roundPanel(x, y, width, height, c.panel, c.outline)
     local savedScale = currentTextScale
     local pad = px(8, scale, 4, 12)
     local innerX, innerY = x + 2, y + 2
     local innerW, innerH = math.max(1, width - 4), math.max(1, height - 4)
     roundPanel(innerX, innerY, innerW, innerH, col)
-    setFontSize("small")
-    local label = sourceName(w.rssiSource, T(w, "Link"))
+    local label = sourceLabel ~= "" and sourceLabel or T(w, "Link")
     local suffix = percentUnit and "%" or unit
-    local txt = w.rssiSource and (tostring(percentUnit and clamp(link, 0, 100) or link) .. suffix) or "--"
+    local txt = online and (tostring(percentUnit and clamp(link, 0, 100) or link) .. suffix) or "--"
     local minText = T(w, "Min") .. ": " .. (w.linkMin ~= nil and (tostring(wholeNumber(w.linkMin)) .. suffix) or "--")
     local maxH = math.max(1, height - 4)
     local usableX, usableW = x + pad, math.max(1, width - pad * 2)
-    local sideW = math.floor(usableW * 0.30)
-    local minW = math.max(1, usableW - sideW * 2)
     local linkWeight = savedScale >= TEXT_SCALE_LARGE and 1 or 0
-    local linkExtent = linkWeight
-    setFittingFont("large", txt, math.max(1, sideW - linkExtent), maxH)
+    setFittingFont("large", label .. minText .. txt,
+        math.max(1, usableW - linkWeight * 3), maxH)
+    local labelNeed = (getTextW(label) or 0) + linkWeight
+    local minNeed = (getTextW(minText) or 0) + linkWeight
+    local valueNeed = (getTextW(txt) or 0) + linkWeight
+    local totalNeed = math.max(1, labelNeed + minNeed + valueNeed)
+    local labelW, minW, valueW
+    if totalNeed <= usableW then
+        local share = math.floor((usableW - totalNeed) / 3)
+        labelW, minW = labelNeed + share, minNeed + share
+        valueW = usableW - labelW - minW
+    else
+        valueW = math.min(valueNeed, math.max(1, usableW - 2))
+        local remaining = math.max(2, usableW - valueW)
+        labelW = math.max(1, math.floor(remaining * labelNeed / math.max(1, labelNeed + minNeed)))
+        minW = math.max(1, remaining - labelW)
+    end
     local textY = y + math.max(1, math.floor((height - getTextH(txt)) / 2))
-    drawCenteredText(label, usableX, sideW, textY, c.muted, linkWeight)
-    drawCenteredText(minText, usableX + sideW, minW, textY, lcd.RGB(255, 255, 255), linkWeight)
-    drawCenteredText(txt, usableX + sideW + minW, sideW, textY, lcd.RGB(0, 0, 0), linkWeight)
+    local foreground = BLACK
+    drawCenteredText(label, usableX, labelW, textY, foreground, linkWeight)
+    drawCenteredText(minText, usableX + labelW, minW, textY, foreground, linkWeight)
+    drawCenteredText(txt, usableX + labelW + minW, valueW, textY,
+        foreground, linkWeight)
 end
 
 local function drawBatteryTowerV2(w, c, scale, x, y, width, height, info)
@@ -1672,18 +1489,20 @@ local function drawBatteryTowerV2(w, c, scale, x, y, width, height, info)
     local vText = string.format("%.2fV", info.raw)
     local pText = info.needsCells and T(w, "SET CELLS")
         or (info.percent ~= nil and string.format("%d%%", math.floor(info.percent + 0.5)) or "--")
+    local weight = currentFontSetting == 3 and 2 or 0
+    local footerW = math.max(1, width - pad * 2 - weight * 2 - px(5, scale, 3, 8))
     if largeFooter then
-        setFittingFont("huge", vText .. pText, width - pad * 2,
+        setFittingFont("huge", vText .. pText, footerW,
             math.max(1, footerH - px(2, scale, 1, 3)))
     else
-        setFittingFont("large", vText .. pText, width - pad * 2,
+        setFittingFont("large", vText .. pText, footerW,
             math.max(1, footerH - px(4, scale, 2, 6)))
     end
+    vText = fitText(vText, math.max(1, footerW - (getTextW(pText) or 0)))
     local vW, pW = getTextW(vText) or 0, getTextW(pText) or 0
     local footerTextH = getTextH(vText)
     local footerY = largeFooter and (y + height - footerTextH - px(6, scale, 4, 8))
         or (y + height - footerH + px(4, scale, 2, 8))
-    local weight = currentFontSetting == 3 and 2 or 0
     local vX, pX = x + pad, x + width - pad - pW - weight
     lcd.color(info.color)
     if weight > 0 then
@@ -1724,7 +1543,6 @@ local function drawDualFooterValue(scale, x, y, width, height, value, detail, co
     local gap = px(2, scale, 1, 3)
     local weight = preset(0, 1, 2)
     setFittingFont("small", detail, width - pad * 2, math.floor(height * 0.38))
-    detail = fitText(detail, width - pad * 2)
     local detailFont = currentFont
     local detailH = getTextH(detail)
     local valueH = math.max(1, height - pad * 2 - gap - detailH)
@@ -1754,11 +1572,12 @@ local function drawDualBatteryCockpitV2(w, c, scale, x, y, width, height)
     lcd.color(c.outline)
     lcd.drawFilledRectangle(contentX + gaugeW, contentY + 1, 1, math.max(1, gaugeBoxH - 2))
     local labelY = contentY + pad
-    setFontSize("small")
-    local labelH = getTextH("BATTERY 1")
-    drawCenteredText(T(w, "Battery 1"):upper(), contentX + pad, gaugeW - pad * 2,
+    setFittingFont("small", T(w, "Battery 1"), math.min(gaugeW, secondW) - pad * 2,
+        math.max(1, gaugeBoxH - pad * 2))
+    local labelH = getTextH(T(w, "Battery 1"))
+    drawCenteredText(T(w, "Battery 1"), contentX + pad, gaugeW - pad * 2,
         labelY, c.muted, px(1, scale, 1, 2))
-    drawCenteredText(T(w, "Battery 2"):upper(), contentX + gaugeW + pad,
+    drawCenteredText(T(w, "Battery 2"), contentX + gaugeW + pad,
         secondW - pad * 2, labelY, c.muted, px(1, scale, 1, 2))
 
     local gaugeTop = labelY + labelH + px(3, scale, 2, 5)
@@ -1799,9 +1618,9 @@ local function drawDualBatteryCockpitV2(w, c, scale, x, y, width, height)
         or T(w, "NO SENSOR"))
     local totalValue = info.total and string.format("%.2fV", info.total) or "--"
     local totalDetail = info.total
-        and (compactFooter and (tostring(info.cells) .. "S " .. T(w, "Series"):upper())
+        and (compactFooter and (tostring(info.cells) .. "S " .. T(w, "Series"))
             or (tostring(info.cells) .. "S " .. string.format("%.2fV/C ", info.deltaPerCell or 0)
-                .. T(w, "Diff"):upper()))
+                .. T(w, "Diff")))
         or T(w, "WAITING")
     drawDualFooterValue(scale, contentX, footerY, sideW, footerH,
         firstValue, firstDetail, info[1].online and info[1].color or c.bad)
@@ -1811,34 +1630,44 @@ local function drawDualBatteryCockpitV2(w, c, scale, x, y, width, height)
         secondValue, secondDetail, info[2].online and info[2].color or c.bad)
 end
 
-local function drawPowerCockpitV2(w, c, scale, x, y, width, height, halfGauge, forceGauge, pairedMainW)
-    local info = powerInfo(w, c)
+local function drawPowerCockpitV2(w, c, scale, x, y, width, height, halfGauge, forceGauge, pairedMainW, info)
+    info = info or powerInfo(w, c)
     roundPanel(x, y, width, height, c.panel, c.outline)
     local sliced = halfGauge == "left" or halfGauge == "right"
     local pad = sliced and px(5, scale, 3, 8) or px(8, scale, 4, 12)
-    setFontSize("small")
-    lcd.color(c.muted)
-    drawText(x + pad, y + px(5, scale, 3, 8), info.fuelMode and T(w, "Fuel") or T(w, "Battery"))
+    local title = info.fuelMode and T(w, "Fuel") or T(w, "Battery")
+    local titleY = y + px(5, scale, 3, 8)
+    setFittingFont("small", title, width - pad * 2, math.max(1, height - pad * 2))
+    local titleFont = currentFont
+    local titleBottom = titleY + getTextH(title) + px(3, scale, 2, 5)
     local innerX = x + pad
     local innerY = y + (sliced and px(12, scale, 8, 16) or px(18, scale, 12, 24))
+    innerY = math.max(innerY, titleBottom + (sliced and 3 or 0))
     local innerW, innerBottom = width - pad * 2, y + height - pad
     if pairedMainW then
         innerW = math.min(innerW, pairedMainW)
         if halfGauge == "left" then innerX = x + width - pad - innerW end
     end
-    if info.gauge or forceGauge then
-        local gaugeValue = info.fuelMode and info.value or (info.percent or 0)
+    if info.fuelMode or tonumber(w.batteryStyle) == 2 or forceGauge then
+        local gaugeValue = info.percent or 0
         local gaugeShift = sliced and 3 or 0
         local leftText, midText, rightText
-        local footerText = info.needsCells and T(w, "SET CELLS") or nil
+        local footerText = not info.online and T(w, "NO SENSOR")
+            or (info.needsCells and T(w, "SET CELLS") or nil)
+        local packVoltage = info.raw
+        if info.fuelMode then packVoltage = info.voltage end
+        if not info.online then packVoltage = nil end
         if not info.fuelMode then leftText, midText, rightText = "0", "50", "100" end
         drawFuelGauge(w, c, scale, innerX, innerW, innerY - gaugeShift, innerBottom - gaugeShift, gaugeValue,
             width > height and 1.22 or 1.06, x + math.floor(width / 2), innerBottom - gaugeShift,
-            not info.fuelMode, info.raw, info.color, true, nil, nil, nil, footerText,
+            not info.fuelMode, packVoltage, info.color, true, nil, nil, nil, footerText,
             leftText, midText, rightText, halfGauge)
     else
         drawBatteryTowerV2(w, c, scale, innerX, innerY + 10, innerW, innerBottom - innerY - 10, info)
     end
+    setExactFont(titleFont)
+    lcd.color(c.muted)
+    drawText(x + pad, titleY, fitText(title, width - pad * 2))
 end
 
 local function formatRpmScale(value)
@@ -1847,26 +1676,34 @@ local function formatRpmScale(value)
     return tostring(value)
 end
 
-local function drawRpmCockpitV2(w, c, scale, x, y, width, height, halfGauge, pairedMainW)
-    local rpm = w.rpmSource and math.max(0, filteredValue(w, "rpm", getVal(w.rpmSource), 0.3)) or 0
+local function drawRpmCockpitV2(w, c, scale, x, y, width, height, halfGauge, pairedMainW, rpm)
     local maxRpm = clamp(math.floor(tonumber(w.rpmMax) or 8000), 1000, 50000)
     local warnRpm = clamp(math.floor(tonumber(w.rpmWarn) or maxRpm * 0.8), 0, maxRpm)
+    local online = rpm ~= nil
+    rpm = rpm or 0
     local pct = clamp(rpm * 100 / maxRpm, 0, 100)
     local warnPct = warnRpm * 100 / maxRpm
-    local col = rpm >= maxRpm and c.bad or (rpm >= warnRpm and c.warn or c.good)
+    local col = not online and c.bad
+        or (rpm >= maxRpm and c.bad or (rpm >= warnRpm and c.warn or c.good))
     roundPanel(x, y, width, height, c.panel, c.outline)
     local sliced = halfGauge == "left" or halfGauge == "right"
     local pad = sliced and px(5, scale, 3, 8) or px(8, scale, 4, 12)
     setFontSize("small")
     lcd.color(c.muted)
     local title = T(w, "RPM")
-    drawText(x + width - pad - (getTextW(title) or 0), y + px(5, scale, 3, 8), title)
+    local titleY = y + px(5, scale, 3, 8)
+    setFittingFont("small", title, width - pad * 2, math.max(1, height - pad * 2))
+    title = fitText(title, width - pad * 2)
+    drawText(x + width - pad - (getTextW(title) or 0), titleY, title)
     local topPad = halfGauge == "right" and px(12, scale, 8, 16) or px(18, scale, 12, 24)
     local gaugeShift = sliced and 3 or 0
+    local gaugeTop = math.max(y + topPad - gaugeShift,
+        titleY + getTextH(title) + px(3, scale, 2, 5))
     local innerW = pairedMainW and math.min(width - pad * 2, pairedMainW) or (width - pad * 2)
-    drawFuelGauge(w, c, scale, x + pad, innerW, y + topPad - gaugeShift, y + height - pad - gaugeShift,
+    drawFuelGauge(w, c, scale, x + pad, innerW, gaugeTop, y + height - pad - gaugeShift,
         pct, width > height and 1.22 or 1.06, x + math.floor(width / 2), y + height - pad - gaugeShift,
-        false, nil, col, false, true, warnPct, 100, formatValue(rpm) .. " " .. T(w, "RPM"),
+        false, nil, col, false, true, warnPct, 100,
+        online and (formatValue(rpm) .. " " .. T(w, "RPM")) or T(w, "NO SENSOR"),
         "0", formatRpmScale(maxRpm / 2), formatRpmScale(maxRpm), halfGauge)
 end
 
@@ -1878,10 +1715,14 @@ local function drawGaugePairV2(w, c, scale, x, y, width, height)
     local footerH = math.min(math.max(1, span - 1), gaugeFooterHeight())
     local radius = math.max(1, math.min(mainW - 1, math.floor((span - footerH) * 0.98)))
     local info = powerInfo(w, c)
-    local powerValue = info.fuelMode and info.value or (info.percent or 0)
+    local powerValue = info.percent or 0
     local powerText = string.format("%.2fV", info.raw) .. tostring(math.floor(powerValue + 0.5)) .. "%"
-    local rpm = w.rpmSource and math.max(0, (getVal(w.rpmSource))) or 0
-    local rpmText = formatValue(rpm) .. " " .. T(w, "RPM")
+    if not info.online then powerText = T(w, "NO SENSOR")
+    elseif info.needsCells then powerText = T(w, "SET CELLS") end
+    local measuredRpm, rpmReadable = getVal(w, w.rpmSource)
+    local rpm = sourceHasValue(w, w.rpmSource, true, measuredRpm, rpmReadable)
+        and math.max(0, filteredValue(w, "rpm", measuredRpm)) or nil
+    local rpmText = rpm ~= nil and (formatValue(rpm) .. " " .. T(w, "RPM")) or T(w, "NO SENSOR")
     local footerMaxH = math.max(12, footerH - 1)
     local inset = math.max(px(5, scale, 3, 7), math.floor(radius * 0.06))
     local batteryMaxW = math.max(1, mainW - inset * 2)
@@ -1893,19 +1734,18 @@ local function drawGaugePairV2(w, c, scale, x, y, width, height)
         local font = ladders[textSetting][i]
         if font ~= nil then
             setExactFont(font)
-            if getTextW(powerText) <= batteryMaxW and getTextW(rpmText) <= rpmMaxW
-                and getTextH(powerText) <= footerMaxH and getTextH(rpmText) <= footerMaxH then
+            if textFits(powerText, batteryMaxW, footerMaxH) and textFits(rpmText, rpmMaxW, footerMaxH) then
                 pairedFooterFont = font
                 break
             end
         end
     end
     if pairedFooterFont == nil then
-        setAvailableFont(fontS, fontL, fontXL, fontXXL)
+        setFittingFont("small", powerText .. rpmText, math.min(batteryMaxW, rpmMaxW), footerMaxH)
         pairedFooterFont = currentFont
     end
-    drawPowerCockpitV2(w, c, scale, x, y, gaugeW, height, "left", true, mainW)
-    drawRpmCockpitV2(w, c, scale, x + gaugeW, y, width - gaugeW, height, "right", mainW)
+    drawPowerCockpitV2(w, c, scale, x, y, gaugeW, height, "left", true, mainW, info)
+    drawRpmCockpitV2(w, c, scale, x + gaugeW, y, width - gaugeW, height, "right", mainW, rpm)
     pairedFooterFont = nil
 end
 
@@ -1939,22 +1779,42 @@ local function drawRailV2(w, c, scale, x, y, width, height, flightMode)
     local gap = compact and 1 or px(3, scale, 1, 5)
     local cursor = y
     if flightMode then
-        local timerH = px(64, scale, 46, 72)
-        local rowAreaH = math.max(0, height - timerH - gap)
-        local rowH = math.max(px(20, scale, 17, 24), math.floor((rowAreaH - gap * 3) / 4))
+        local showCurrent = sourceConfigured(w.currentSource)
+        local showRpm = sourceConfigured(w.rpmSource)
+        local rowCount = (showCurrent and 1 or 0) + (showRpm and 1 or 0)
+        for i = 1, 4 do
+            if flightSource(w, i) then rowCount = rowCount + 1 end
+        end
+        local denseRows = compact and rowCount > 4
+        local rowGap = denseRows and math.max(1, gap - 1) or gap
+        local timerH = denseRows and px(58, scale, 40, 64) or px(64, scale, 46, 72)
+        local rowAreaH = math.max(0, height - timerH - rowGap)
+        local rowH = rowCount > 0 and math.max(1,
+            math.floor((rowAreaH - rowGap * (rowCount - 1)) / rowCount)) or 0
+        local function row(src, label, value)
+            drawCardV2(c, scale, x, cursor, width, rowH, sourceName(w, src, label), value, c.text)
+            cursor = cursor + rowH + rowGap
+        end
+        if showCurrent then
+            row(w.currentSource, T(w, "Current"), currentText(w))
+        end
+        if showRpm then
+            local rpm = liveValue(w, w.rpmSource)
+            row(w.rpmSource, T(w, "RPM"), rpm ~= nil and formatValue(filteredValue(w, "rpm", rpm)) or "--")
+        end
         for i = 1, 4 do
             local src, label = flightSource(w, i)
-            if src then drawCardV2(c, scale, x, cursor, width, rowH,
-                sourceName(src, label), formatValue(getVal(src)), c.text) end
-            cursor = cursor + rowH + gap
+            if src then
+                row(src, label, sourceText(w, src))
+            end
         end
         drawTimerCardV2(w, c, scale, x, y + height - timerH, width, timerH, T(w, "Timer"))
         return
     end
-    local currentInRail = sourcePresent(w.currentSource)
-        and ((w.rotorwingMode or 1) == 2 or (w.batteryMode or 1) == 2)
-    local rpmInRail = sourcePresent(w.rpmSource)
-        and (w.rotorwingMode or 1) ~= 2
+    local currentInRail = sourceConfigured(w.currentSource)
+        and (w.powerProfile == 2 or w.powerProfile == 3)
+    local rpmInRail = sourceConfigured(w.rpmSource)
+        and w.powerProfile ~= 3
     local telemetryRows = (w.field1Source and 1 or 0) + (w.field2Source and 1 or 0)
         + (w.field3Source and 1 or 0) + (w.telemetry4Source and 1 or 0)
     local count = 2 + (currentInRail and 1 or 0) + (rpmInRail and 1 or 0) + telemetryRows
@@ -1967,18 +1827,19 @@ local function drawRailV2(w, c, scale, x, y, width, height, flightMode)
     cursor = drawRailItem(w, c, scale, x, cursor, width, timerH, "timer", flightCountText(w)) + gap
     if currentInRail then
         cursor = drawRailItem(w, c, scale, x, cursor, width, unitH, "card", T(w, "Current"),
-            formatAmps(filteredValue(w, "current", getVal(w.currentSource), 0.3)), c.secondary) + gap
+            currentText(w), c.secondary) + gap
     end
     if rpmInRail then
+        local rpm = liveValue(w, w.rpmSource)
         cursor = drawRailItem(w, c, scale, x, cursor, width, unitH, "card",
-            sourceName(w.rpmSource, T(w, "RPM")),
-            formatValue(filteredValue(w, "rpm", getVal(w.rpmSource), 0.3)), c.secondary) + gap
+            sourceName(w, w.rpmSource, T(w, "RPM")),
+            rpm ~= nil and formatValue(filteredValue(w, "rpm", rpm)) or "--", c.secondary) + gap
     end
     for i = 1, 4 do
         local src, label = telemetrySource(w, i)
         if src then
             cursor = drawRailItem(w, c, scale, x, cursor, width, unitH, "card",
-                sourceName(src, label), formatValue(getVal(src)), c.text) + gap
+                sourceName(w, src, label), sourceText(w, src), c.text) + gap
         end
     end
 end
@@ -1994,8 +1855,8 @@ local function drawMainV2(w, c, scale, scrW, scrH, telemetryOk)
         railW = math.floor(scrW * 0.32)
         powerW = scrW - margin * 2 - gap - railW
     end
-    local showRpmGauge = (w.rotorwingMode or 1) == 2
-    local dualMode = (w.powerSourceType or 1) ~= 2 and (w.batteryMode or 1) == 2
+    local showRpmGauge = w.powerProfile == 3
+    local dualMode = w.powerProfile == 2
     local modelH = px(preset(44, 48, 58), scale,
         preset(40, 44, 50), preset(56, 64, 74))
     local modelGap = px(5, scale, 3, 7)
@@ -2019,8 +1880,8 @@ local function drawInFlightV2(w, c, scale, scrW, scrH)
     local compact = scrH < px(250, scale, 190, 280)
     local margin = compact and px(7, scale, 4, 9) or px(9, scale, 4, math.floor(scrW * 0.035))
     local gap = compact and px(5, scale, 3, 7) or px(7, scale, 4, 10)
-    local showRpmGauge = (w.rotorwingMode or 1) == 2
-    local dualMode = (w.powerSourceType or 1) ~= 2 and (w.batteryMode or 1) == 2
+    local showRpmGauge = w.powerProfile == 3
+    local dualMode = w.powerProfile == 2
     local linkH = showRpmGauge and px(preset(42, 46, 56), scale,
             preset(38, 42, 48), preset(50, 54, 68))
         or (compact and px(preset(42, 46, 56), scale,
@@ -2042,74 +1903,204 @@ local function drawInFlightV2(w, c, scale, scrW, scrH)
     drawRailV2(w, c, scale, margin + powerW + gap, top, railW, scrH - top - margin, true)
 end
 
-local function paint(w, ...)
-    currentFont = nil
-    metricText, metricFont = nil, nil
-    local fontSetting = clamp(math.floor(finiteNumber(w.fontSize) or 2), 1, 3)
-    currentFontSetting = fontSetting
-    if fontSetting == 1 then
-        currentTextScale = TEXT_SCALE_SMALL
-    elseif fontSetting == 3 then
-        currentTextScale = TEXT_SCALE_LARGE
-    else
-        currentTextScale = TEXT_SCALE_MEDIUM
+local function drawCompact(w, c, scrW, scrH)
+    lcd.color(c.bg)
+    lcd.drawFilledRectangle(0, 0, scrW, scrH)
+    local margin = math.min(4, math.floor(math.min(scrW, scrH) / 8))
+    if scrW < 70 or scrH < 24 then drawSizePrompt(w, c, 0.45, scrW, scrH); return end
+    local rows = scrH >= 100 and 3 or (scrH >= 58 and 2 or 1)
+    local height = math.max(1, math.floor((scrH - margin * 2 - (rows - 1) * 2) / rows))
+    local value, valid = powerValue(w, w.powerProfile == 4 and (w.field4Source or w.batterySource) or w.batterySource)
+    local powerText = valid and (w.powerProfile == 4 and (formatValue(value) .. "%") or string.format("%.2fV", value)) or "--"
+    if w.powerProfile == 2 then
+        local second, secondOk = telemetry.scaled(w, w.battery2Source, "V")
+        powerText = powerText .. " / " .. (secondOk and string.format("%.2fV", second) or "--")
+    elseif w.powerProfile == 3 then
+        local rpm, rpmOk = getVal(w, w.rpmSource)
+        powerText = powerText .. " / " .. (rpmOk and formatValue(rpm) or "--") .. " RPM"
     end
-    local scrW, scrH = windowSize(...)
-    local scale = scaleFor(scrW, scrH)
-    local c = theme(w)
-    if not isUsableWidgetSize(scrW, scrH) then
-        drawSizePrompt(w, c, scale, scrW, scrH)
-        return
+    drawCardV2(c, 0.45, margin, margin, scrW - margin * 2, height,
+        T(w, w.powerProfile == 4 and "Fuel" or "Battery"), powerText, valid and c.text or c.bad)
+    if rows >= 2 then
+        if w.telemetryOnline then drawLinkCardV2(w, c, 0.45, margin, margin + height + 2, scrW - margin * 2, height)
+        else drawCardV2(c, 0.45, margin, margin + height + 2, scrW - margin * 2, height, T(w, "NO TELEMETRY"), "--", c.bad) end
     end
-    if w.postFlight and not w.flightActive then
-        drawPostFlight(w, c, scale, scrW, scrH)
-        return
-    end
-    local telemetryOk = telemetryPresent(w)
-    if w.flightActive and tonumber(w.inFlightScreen) ~= 2 then
-        drawInFlightV2(w, c, scale, scrW, scrH)
-        if not telemetryOk then
-            drawNoTelemetry(w, c, scrW, scrH)
+    if rows >= 3 then drawTimerCardV2(w, c, 0.45, margin, margin + (height + 2) * 2, scrW - margin * 2, height) end
+end
+local function drawPostFlight(w, c, scale, scrW, scrH)
+    lcd.color(c.bg)
+    lcd.drawFilledRectangle(0, 0, scrW, scrH)
+    local margin = math.min(4, math.floor(scrH / 8))
+    local width = scrW - margin * 2
+    local showTable = scrH >= 236 and scrW >= 240
+    local headerH = showTable and math.min(58, math.floor(scrH * 0.15)) or scrH - margin * 2
+    drawCardV2(c, scale, margin, margin, width, headerH,
+        T(w, "Flight summary") .. " / " .. flightCountText(w),
+        formatTime(clamp(math.floor(w.flightTime or 0), 0, 359999)), c.text)
+    if not showTable then return end
+    local count = 0
+    for i = 1, #flightStatSources do if w.flightStats and w.flightStats[i] then count = count + 1 end end
+    local top = margin + headerH + 2
+    local rowH = math.floor((scrH - top - margin) / (count + 1))
+    local nameW, valueW = math.floor(width * 0.50), math.floor(width * 0.25)
+    setFittingFont("small", "0", nil, rowH - 2)
+    local rowFont = currentFont
+    local function cell(text, x, cellW, y, color)
+        setExactFont(rowFont)
+        if not textFits(text, cellW - 8, rowH - 2) then
+            setFittingFont("small", text, cellW - 8, rowH - 2)
         end
-        return
+        text = fitText(text, cellW - 8)
+        local height = getTextH(text)
+        if height > rowH - 2 then return end
+        lcd.color(color)
+        drawText(x + 4, y + math.floor((rowH - height) / 2), text)
     end
-    drawMainV2(w, c, scale, scrW, scrH, telemetryOk)
+    cell(T(w, "Sensor"), margin, nameW, top, c.muted)
+    cell(T(w, "Min"), margin + nameW, valueW, top, c.muted)
+    cell(T(w, "Max"), margin + nameW + valueW, valueW, top, c.muted)
+    for i = 1, #flightStatSources do
+        local stat = w.flightStats and w.flightStats[i]
+        if stat then
+            top = top + rowH
+            roundPanel(margin, top, width, rowH, c.panel, c.outline)
+            local label = stat.label .. (stat.unit ~= "" and (" (" .. stat.unit .. ")") or "")
+            cell(label, margin, nameW, top, c.text)
+            cell(formatValue(stat.min), margin + nameW, valueW, top, c.text)
+            cell(formatValue(stat.max), margin + nameW + valueW, valueW, top, c.text)
+        end
+    end
+end
+local function paint(w, ...)
+    currentFont, metricText, metricFont = nil, nil, nil
+    currentFontSetting = clamp(math.floor(finiteNumber(w.fontSize) or 2), 1, 3)
+    currentTextScale = currentFontSetting == 1 and TEXT_SCALE_SMALL
+        or (currentFontSetting == 3 and TEXT_SCALE_LARGE or TEXT_SCALE_MEDIUM)
+    local scrW, scrH = windowSize(...)
+    local scale, c = scaleFor(scrW, scrH), theme(w)
+    if w.postFlight and not w.flightActive and scrW >= 70 and scrH >= 24 then
+        drawPostFlight(w, c, scale, scrW, scrH)
+    elseif not isUsableWidgetSize(scrW, scrH) then
+        drawCompact(w, c, scrW, scrH)
+    elseif w.flightActive and w.inFlightScreen ~= 2 then
+        drawInFlightV2(w, c, scale, scrW, scrH)
+        if not telemetryPresent(w) then drawNoTelemetry(w, c, scrW, scrH) end
+    else drawMainV2(w, c, scale, scrW, scrH, telemetryPresent(w)) end
+    if w.alarmText and (w.alarmText ~= "Battery warning" or w._blink ~= 1)
+        and not w.postFlight and scrW >= 70 and scrH >= 24 then
+        setFittingFont("small", T(w, w.alarmText), scrW - 8, scrH - 8)
+        local text = fitText(T(w, w.alarmText), scrW - 8)
+        local height = getTextH(text) + 4
+        roundPanel(4, scrH - height - 2, scrW - 8, height, c.alertBg, c.alertOutline)
+        lcd.color(c.alertText); drawText(math.floor((scrW - getTextW(text)) / 2), scrH - height, text)
+    end
+end
+local function advanceFilter(w, key, value, valid)
+    local previous = w._filtered[key]
+    local filtered = valid and (previous and previous + (value - previous) * 0.3 or value) or nil
+    w._filtered[key] = filtered
+    if previous == nil or filtered == nil then return previous ~= filtered end
+    return math.floor(previous * 100 + 0.5) ~= math.floor(filtered * 100 + 0.5)
+end
+local function updateFilters(w)
+    w._filtered = w._filtered or {}
+    local value, valid = powerValue(w, w.batterySource)
+    local changed = advanceFilter(w, "battery1", value, valid)
+    value, valid = telemetry.scaled(w, w.battery2Source, "V"); changed = advanceFilter(w, "battery2", value, valid) or changed
+    value, valid = telemetry.scaled(w, w.totalBatterySource, "V"); changed = advanceFilter(w, "batteryTotal", value, valid) or changed
+    value, valid = telemetry.scaled(w, w.currentSource, "A"); changed = advanceFilter(w, "current", value, valid) or changed
+    value, valid = getVal(w, w.rpmSource); changed = advanceFilter(w, "rpm", value, valid) or changed
+    value, valid = getVal(w, w.rssiSource); changed = advanceFilter(w, "link", value, valid) or changed
+    value, valid = getVal(w, w.field4Source or w.batterySource); changed = advanceFilter(w, "fuel", value, valid) or changed
+    return changed
+end
+local function updateAlarms(w, now, armed)
+    local message
+    if armed then
+        if not w.telemetryOnline then message = "NO TELEMETRY"
+        elseif w.powerProfile == 2 then
+            local first, firstOk = telemetry.scaled(w, w.batterySource, "V")
+            local second, secondOk = telemetry.scaled(w, w.battery2Source, "V")
+            local cells = w.cellCount
+            if not firstOk or not secondOk then message = "NO SENSOR"
+            elseif cells > 0 then
+                local firstCell, secondCell = first / cells, second / cells
+                if math.min(firstCell, secondCell) < w.battMid then message = "Battery warning"
+                elseif math.abs(firstCell - secondCell) >= w.packWarn then message = "Pack mismatch warning" end
+            end
+        else
+            local value, valid = powerValue(w, w.powerProfile == 4 and (w.field4Source or w.batterySource) or w.batterySource)
+            local cells = w.cellCount
+            if valid and w.powerProfile == 4 and value < w.fuelMid then message = "Fuel warning"
+            elseif valid and w.powerProfile ~= 4 and cells > 0 and value / cells < w.battMid then message = "Battery warning" end
+        end
+        local amps, ampOk = telemetry.scaled(w, w.currentSource, "A")
+        local rpm, rpmOk = getVal(w, w.rpmSource)
+        local link, linkOk = getVal(w, w.rssiSource)
+        if not message and ampOk and w.currentHigh > 0 and amps >= w.currentHigh then message = "Current warning" end
+        if not message and rpmOk and rpm >= w.rpmWarn then message = "RPM warning" end
+        if not message and linkOk and select(2, score(w, link, theme(w))) == ":(" then message = "Link warning" end
+    end
+    if message ~= w._alarmCandidate then w._alarmCandidate, w._alarmSince = message, now end
+    local changed = false
+    if not message then
+        if w.alarmText and now - (w._alarmClearAt or now) >= 1 then w.alarmText, changed = nil, true end
+        w._alarmClearAt = w._alarmClearAt or now
+    else
+        w._alarmClearAt = nil
+        if now - (w._alarmSince or now) >= 0.5 and w.alarmText ~= message then w.alarmText, changed = message, true end
+    end
+    return changed
 end
 local function wakeup(w)
     if not w then return end
     local now = os.clock()
-    if now >= (w.nextRefresh or 0) then
-        local armed = updateFlight(w, now)
-        w._armed = armed
-        updateLinkMinimum(w, now)
-        updateAudioCues(w, armed)
-        local visible = true
-        if lcd and type(lcd.isVisible) == "function" then
-            local ok, value = pcall(lcd.isVisible)
-            if ok and value == false then visible = false end
-        end
-        local interval = not visible and 1.0 or ((armed or w.flightActive) and 0.1 or (w.postFlight and 0.5 or 0.25))
-        w.nextRefresh = now + interval
-        if visible and lcd and type(lcd.invalidate) == "function" then
-            pcall(lcd.invalidate)
-        end
+    if now < (w.nextRefresh or 0) then return end
+    w.nextRefresh = now + 0.1
+    local changed = telemetry.sample(w, now)
+    i18n.prepare(w)
+    changed = updateFilters(w) or changed
+    local wasFlight, wasPostFlight, oldSeconds = w.flightActive, w.postFlight, math.floor(w.flightTime or 0)
+    local oldCount = w.flightCount
+    local armed = updateFlight(w, now)
+    if armed then w.postFlight = nil end
+    if w.flightActive then
+        if not wasFlight or not w.flightStats then w.flightStats = {} end
+        updateFlightStats(w)
+    elseif wasFlight then
+        w.postFlight = not armed and w.flightTime >= (w.flightMinSeconds or 15) or nil
+        if not w.postFlight then w.flightStats = nil end
     end
-    if w.dirty and now - (w.dirtyAt or 0) > 0.5 then
-        if not flush(w) then
-            w.dirtyAt = now + 4.5
-        end
+    local oldMinimum = w.linkMin
+    updateLinkMinimum(w, now)
+    changed = changed or oldMinimum ~= w.linkMin
+    if not w._modelSession.owner or w._modelSession.owner == w then updateAudioCues(w, armed) end
+    changed = updateAlarms(w, now, armed) or changed
+    if not armed then prepareBitmap(w) end
+    local blink = not w.telemetryOnline and math.floor(now * 2) % 2
+        or (w.alarmText == "Battery warning" and math.floor(w.flightActive and w.flightTime or now) % 2 or -1)
+    local timer = math.floor(timerSeconds(w) or -1)
+    local palette = theme(w)
+    changed = changed or wasFlight ~= w.flightActive or wasPostFlight ~= w.postFlight or oldCount ~= w.flightCount
+        or oldSeconds ~= math.floor(w.flightTime or 0) or blink ~= w._blink
+        or timer ~= w._displayTimer or w._revision ~= w._paintRevision or palette ~= w._palette
+    w._blink, w._displayTimer, w._paintRevision, w._palette = blink, timer, w._revision, palette
+    if changed and lcd.isVisible() then lcd.invalidate() end
+    if w.dirty and not armed and now - (w.dirtyAt or 0) >= 0.5 then
+        if not settings.flush(w) then w.dirtyAt = now + 4.5 end
     end
 end
-local function close(w)
+local function destroy(w)
     if not w then return end
+    if w._modelSession and w._modelSession.owner == w then w._modelSession.owner = nil end
+    settings.flush(w)
+    telemetry.clear(w)
     w.selectedBmp, w.selectedFile, w._powerInfo, w._dualPowerInfo = nil, nil, nil, nil
-    w._filtered, w._batteryLevels, w._sourceClears = nil, nil, nil
+    w.flightStats, w.postFlight = nil, nil
     w._timerTextSeconds, w._timerText = nil, nil
     w._flightLabelCount, w._flightLabelLanguage, w._flightLabel = nil, nil, nil
-    w._audioArmSource, w._audioArmed, w._telemetryCuePlayed = nil, nil, nil
-    w.stats, w.statOrder = nil, nil
-    defaultIconBmp, defaultIconAttempted = nil, false
-    summaryModule, summaryApi = nil, nil
+    w._audioArmSource, w._audioArmed = nil, nil
+    w._labels, w._labelCode, w._modelSession = nil, nil, nil
 end
 
 return {
@@ -2119,5 +2110,5 @@ return {
     configure = configure,
     read = read,
     write = write,
-    close = close,
+    destroy = destroy,
 }
