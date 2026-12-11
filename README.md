@@ -30,13 +30,11 @@ Run detection with live telemetry and the model disarmed.
 
 ![MultiDash V2 Rotorwing profile](assets/screenshots/rotorwing-profile.png)
 
-### Dual Battery profile
+### Dual Battery
 
-![MultiDash V2 Dual Battery profile](assets/screenshots/dual-battery-profile.png)
-
-### Dual Battery post-flight summary
-
-![MultiDash V2 Dual Battery post-flight summary](assets/screenshots/dual-battery-post-flight.png)
+| Dashboard | Post-flight summary |
+| --- | --- |
+| <img src="assets/screenshots/dual-battery-profile.png" alt="MultiDash Dual Battery dashboard" width="260"> | <img src="assets/screenshots/dual-battery-post-flight.png" alt="MultiDash Dual Battery post-flight summary" width="260"> |
 
 ## Requirements
 
