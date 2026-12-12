@@ -8,7 +8,7 @@ MultiDash is a configurable telemetry dashboard for FrSky ETHOS radios.
 
 ## What's new in V2.2
 
-V2.2 adds **Automatic telemetry detection**, centers the flashing battery warning text, and clears the status badge when you remove its source.
+V2.2 adds **Automatic telemetry detection**
 
 ### Use **Automatic telemetry detection**
 
