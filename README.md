@@ -2,7 +2,7 @@
   <img src="MultiDash/MultiDash.png" alt="MultiDash logo" width="280">
 </p>
 
-# MultiDash 2.2
+# MultiDash V2.2
 
 MultiDash is a configurable telemetry dashboard for FrSky ETHOS radios.
 
